@@ -1,0 +1,65 @@
+# PaperPilot
+
+**Production RAG over AI research papers, with a retriever fine-tuned on the domain and a full MLOps pipeline.**
+
+Ask questions like *"How does LoRA differ from prefix tuning, and which works better on small models?"* and get answers grounded in arXiv papers, with citations.
+
+The point of the project: off-the-shelf embedding models struggle with dense ML jargon. PaperPilot fine-tunes its own retriever, measures the gain on the [QASPER](https://allenai.org/data/qasper) benchmark, and ships it with experiment tracking, evaluation gates in CI/CD, deployment and monitoring.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[arXiv API] --> B[Ingest & parse]
+    B --> C[Chunk]
+    C --> D[(Qdrant: vector + BM25)]
+    C --> E[Synthetic Q&A + QASPER]
+    E --> F[Fine-tune embedder]
+    F -->|MLflow registry| D
+    U[User] --> G[FastAPI /query]
+    G --> D
+    D --> H[Rerank]
+    H --> I[LLM answer + citations]
+    I --> U
+    G --> M[Tracing, metrics, drift]
+    M -->|feedback| F
+```
+
+## Roadmap
+
+| # | Part | Status |
+|---|------|--------|
+| 0 | Project setup: uv, config, CLI, lint, tests, CI | ✅ |
+| 1 | Data ingestion: arXiv download, PDF parsing, DVC | ⬜ |
+| 2 | Chunking & hybrid indexing (Qdrant + BM25) | ⬜ |
+| 3 | Evaluation dataset: QASPER + synthetic Q&A, split by paper | ⬜ |
+| 4 | Baseline RAG pipeline + metrics in MLflow | ⬜ |
+| 5 | Fine-tune the embedding model | ⬜ |
+| 6 | Fine-tune a reranker *(stretch)* | ⬜ |
+| 7 | Serving: FastAPI, Docker Compose, UI | ⬜ |
+| 8 | CI/CD with evaluation gate & model promotion | ⬜ |
+| 9 | Cloud deployment | ⬜ |
+| 10 | Monitoring, drift detection, retraining loop | ⬜ |
+| 11 | Showcase: results table, demo video | ⬜ |
+
+## Results
+
+*Filled in after Part 5.*
+
+| Retriever | Recall@5 | MRR@10 | nDCG@10 | Answer correctness |
+|-----------|----------|--------|---------|--------------------|
+| bge-small (baseline) | – | – | – | – |
+| bge-small (fine-tuned) | – | – | – | – |
+
+## Quickstart
+
+```bash
+make install            # uv sync + pre-commit hooks
+cp .env.example .env    # add a free Groq API key
+uv run paperpilot info  # show active config
+make check              # lint + typecheck + tests
+```
+
+## Tech stack
+
+Python 3.12 · uv · sentence-transformers · Qdrant · LiteLLM · MLflow · DVC · FastAPI · Docker · GitHub Actions · Prefect · Langfuse
