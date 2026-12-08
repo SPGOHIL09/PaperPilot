@@ -1,0 +1,7 @@
+# Add patterns of files dvc should ignore, which could improve
+# the performance. Learn more at
+# https://dvc.org/doc/user-guide/dvcignore
+
+# Python bytecode changes whenever tests run; it must not count as a stage input.
+__pycache__/
+*.pyc

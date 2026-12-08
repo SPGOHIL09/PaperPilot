@@ -1,0 +1,28 @@
+schema: '2.0'
+stages:
+  ingest:
+    cmd: uv run paperpilot ingest
+    deps:
+    - path: configs/seed_papers.txt
+      hash: md5
+      md5: dafa6f54fca3406914dcfc0d199daf35
+      size: 1625
+    - path: src/paperpilot/ingest
+      hash: md5
+      md5: 0170c33ccb56a75b8586eaee2be39b7b.dir
+      size: 22319
+      nfiles: 8
+    outs:
+    - path: data/processed/papers.jsonl
+      hash: md5
+      md5: f664ba77516cf356ff09e28d3773374e
+      size: 161546125
+    - path: data/raw
+      hash: md5
+      md5: 87ad015e210762a27b6274369d1ae640.dir
+      size: 255542611
+      nfiles: 2044
+    - path: metrics/ingest.json
+      hash: md5
+      md5: f52300553c1ec2a4970359fadc17c9e9
+      size: 307
