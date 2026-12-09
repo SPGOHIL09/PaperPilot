@@ -1,0 +1,16 @@
+# DVC pipeline: each stage declares its command, inputs (deps) and outputs (outs).
+# `dvc repro` reruns a stage only when its deps changed; dvc.lock records the exact
+# hashes, so a git commit pins both the code and the data it produced.
+stages:
+  ingest:
+    cmd: uv run paperpilot ingest
+    deps:
+      - src/paperpilot/ingest
+      - configs/seed_papers.txt
+    outs:
+      - data/raw:
+          persist: true  # download cache: keep it between runs, never re-download
+      - data/processed/papers.jsonl
+    metrics:
+      - metrics/ingest.json:
+          cache: false  # small file, committed to git so `dvc metrics diff` works

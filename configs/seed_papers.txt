@@ -1,0 +1,60 @@
+# Landmark papers always included in the corpus, so demo questions have answers.
+# One arXiv id per line; text after '#' is a comment. Recent papers fill up the rest.
+
+# Transformers and language models
+1706.03762  # Attention Is All You Need
+1810.04805  # BERT
+1910.10683  # T5
+2005.14165  # GPT-3
+2302.13971  # LLaMA
+2307.09288  # Llama 2
+2310.06825  # Mistral 7B
+2104.09864  # RoFormer (RoPE)
+2205.14135  # FlashAttention
+2312.00752  # Mamba
+1701.06538  # Sparsely-gated mixture of experts
+2101.03961  # Switch Transformers
+
+# Scaling and evaluation
+2001.08361  # Scaling laws for neural language models
+2203.15556  # Chinchilla
+2009.03300  # MMLU
+2307.03172  # Lost in the Middle
+
+# Parameter-efficient fine-tuning
+1902.00751  # Adapters
+2101.00190  # Prefix-Tuning
+2104.08691  # Prompt Tuning
+2106.09685  # LoRA
+2305.14314  # QLoRA
+
+# Alignment and reasoning
+2203.02155  # InstructGPT
+2212.08073  # Constitutional AI
+2305.18290  # DPO
+2201.11903  # Chain-of-thought prompting
+2203.11171  # Self-consistency
+2210.03629  # ReAct
+2302.04761  # Toolformer
+2402.03300  # DeepSeekMath (GRPO)
+2501.12948  # DeepSeek-R1
+
+# Retrieval and RAG
+2004.04906  # Dense Passage Retrieval
+2004.12832  # ColBERT
+2005.11401  # Retrieval-Augmented Generation
+2112.09118  # Contriever
+2104.08663  # BEIR
+1908.10084  # Sentence-BERT
+2212.03533  # E5 text embeddings
+2309.07597  # C-Pack / BGE embeddings
+2212.10496  # HyDE
+2310.11511  # Self-RAG
+2312.10997  # RAG survey
+
+# Multimodal and representation learning
+2103.00020  # CLIP
+2010.11929  # Vision Transformer
+2304.08485  # LLaVA
+2002.05709  # SimCLR
+1503.02531  # Knowledge distillation
