@@ -28,10 +28,22 @@ class Settings(BaseSettings):
     min_paper_chars: int = 2000  # drop papers whose parsed body is shorter (failed parses)
     metrics_dir: Path = Path("metrics")
 
+    # Chunking (Part 2). Tokens of the embedding model's tokenizer. bge-small reads at most 512;
+    # the title and section heading are prefixed at embedding time, so stay well below that.
+    chunk_max_tokens: int = 300
+    chunk_overlap_tokens: int = 50
+
     # Retrieval (Parts 2 & 5)
     embedding_model: str = "BAAI/bge-small-en-v1.5"
-    qdrant_url: str = "http://localhost:6333"
+    # BGE expects this instruction before short queries (not before the documents).
+    embedding_query_prefix: str = "Represent this sentence for searching relevant passages: "
+    embedding_batch_size: int = 64
+    # Where Qdrant lives: a folder (embedded, no server needed), ":memory:", or a server URL
+    # such as "http://localhost:6333" (Docker, from Part 7).
+    qdrant_location: str = "data/index/qdrant"
     qdrant_collection: str = "papers"
+    search_candidates: int = 50  # results each retriever (dense, BM25) passes to the fusion
+    rrf_k: int = 60  # Reciprocal Rank Fusion constant
     top_k: int = 5
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
@@ -54,6 +66,14 @@ class Settings(BaseSettings):
     @property
     def papers_path(self) -> Path:
         return self.processed_dir / "papers.jsonl"
+
+    @property
+    def chunks_path(self) -> Path:
+        return self.processed_dir / "chunks.jsonl"
+
+    @property
+    def bm25_dir(self) -> Path:
+        return self.data_dir / "index" / "bm25"
 
     def submitted_before(self) -> date:
         if self.arxiv_submitted_before:

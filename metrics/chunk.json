@@ -1,0 +1,14 @@
+{
+  "papers": 1998,
+  "chunks": 208970,
+  "avg_chunks_per_paper": 104.6,
+  "chunk_max_tokens": 300,
+  "chunk_overlap_tokens": 50,
+  "tokens_mean": 234,
+  "tokens_p05": 96,
+  "tokens_p50": 257,
+  "tokens_p95": 296,
+  "tokens_max": 300,
+  "embedding_tokens_max": 391,
+  "embedding_over_limit": 0
+}

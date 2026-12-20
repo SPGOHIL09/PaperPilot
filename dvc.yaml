@@ -14,3 +14,31 @@ stages:
     metrics:
       - metrics/ingest.json:
           cache: false  # small file, committed to git so `dvc metrics diff` works
+
+  # Part 2. Settings (chunk sizes, embedding model) live in config.py, so it is a dependency.
+  chunk:
+    cmd: uv run --extra ml paperpilot chunk
+    deps:
+      - data/processed/papers.jsonl
+      - src/paperpilot/indexing/chunker.py
+      - src/paperpilot/indexing/schema.py
+      - src/paperpilot/config.py
+    outs:
+      - data/processed/chunks.jsonl
+    metrics:
+      - metrics/chunk.json:
+          cache: false
+
+  index:
+    cmd: uv run --extra ml paperpilot index
+    deps:
+      - data/processed/chunks.jsonl
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/store.py
+      - src/paperpilot/indexing/bm25.py
+      - src/paperpilot/config.py
+    outs:
+      - data/index  # Qdrant (embedded) + BM25: versioned, so `dvc checkout` restores an index
+    metrics:
+      - metrics/index.json:
+          cache: false

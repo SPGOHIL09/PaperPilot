@@ -1,7 +1,7 @@
 .PHONY: install lint format typecheck test check clean
 
 install:  ## Install all dependencies and git hooks
-	uv sync
+	uv sync --extra ml  # ml: PyTorch + sentence-transformers (CI skips it)
 	uv run pre-commit install
 
 lint:  ## Lint and check formatting

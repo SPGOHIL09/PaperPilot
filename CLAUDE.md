@@ -55,6 +55,12 @@ Rules:
   (schema: `paperpilot.ingest.schema.Paper`; `text_source` is `ar5iv` or `pdf`; the abstract is
   not repeated in `sections`; headings of subsections look like `Method > Low-Rank Updates`).
 - Part 2 writes chunks `data/processed/chunks.jsonl`:
-  `{chunk_id, paper_id, section, text}` and indexes them into Qdrant collection `settings.qdrant_collection`.
+  `{chunk_id, paper_id, title, section, text}` (schema: `paperpilot.indexing.schema.Chunk`;
+  `chunk_id` is `<paper_id>#<position>`, so changing the chunker renumbers chunks). It indexes them
+  into Qdrant collection `settings.qdrant_collection` and a BM25 index (`settings.bm25_dir`).
+  Search through `paperpilot.indexing.search.Retriever` (`load_retriever(settings)`); anything that
+  embeds chunks (e.g. Part 5 training) must use `Chunk.embedding_text()`.
+- Model libraries (PyTorch, sentence-transformers) are the optional `ml` extra
+  (`uv sync --extra ml`); CI and unit tests run without them.
 - Part 3 writes `data/eval/{train,val,test}.jsonl`: `{query, positive_chunk_ids, answer?, source}`,
   split by paper_id (no paper appears in more than one split).
