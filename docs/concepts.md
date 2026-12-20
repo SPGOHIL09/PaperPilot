@@ -9,10 +9,10 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 1 | [The problem: why an LLM alone isn't enough](#1-the-problem-why-an-llm-alone-isnt-enough) | – |
 | 2 | [RAG: Retrieval-Augmented Generation](#2-rag-retrieval-augmented-generation) | Parts 2–4 |
 | 3 | [The corpus and why text quality matters](#3-the-corpus-and-why-text-quality-matters) | Part 1 ✅ |
-| 4 | [Embeddings](#4-embeddings) | Part 2 |
-| 5 | [Chunking](#5-chunking) | Part 2 |
-| 6 | [Vector databases and nearest-neighbour search](#6-vector-databases-and-nearest-neighbour-search) | Part 2 |
-| 7 | [Keyword search (BM25) and hybrid search](#7-keyword-search-bm25-and-hybrid-search) | Part 2 |
+| 4 | [Embeddings](#4-embeddings) | Part 2 ✅ |
+| 5 | [Chunking](#5-chunking) | Part 2 ✅ |
+| 6 | [Vector databases and nearest-neighbour search](#6-vector-databases-and-nearest-neighbour-search) | Part 2 ✅ |
+| 7 | [Keyword search (BM25) and hybrid search](#7-keyword-search-bm25-and-hybrid-search) | Part 2 ✅ |
 | 8 | [Reranking](#8-reranking) | Parts 4, 6 |
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 |
 | 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) | Parts 3–4 |
@@ -148,7 +148,7 @@ are in [01-ingest.md → Go deeper](parts/01-ingest.md#go-deeper-read-then-try-i
 
 ## 4. Embeddings
 
-*Built in Part 2.*
+*Built in Part 2 ✅. Deep dive: [02-chunk-index.md](parts/02-chunk-index.md).*
 
 An **embedding** is a list of numbers (a vector) that represents the *meaning* of a piece of
 text. An embedding model is trained so that texts with similar meaning get vectors that point in
@@ -213,7 +213,7 @@ preferences" mean the same thing.
 
 ## 5. Chunking
 
-*Built in Part 2.*
+*Built in Part 2 ✅. Deep dive: [02-chunk-index.md](parts/02-chunk-index.md).*
 
 **Chunking** splits each paper into passages of a few hundred tokens before embedding. Why not
 embed whole papers?
@@ -254,7 +254,7 @@ and **prefixing the paper title and section heading** to each chunk so "it" has 
 
 ## 6. Vector databases and nearest-neighbour search
 
-*Built in Part 2.*
+*Built in Part 2 ✅. Deep dive: [02-chunk-index.md](parts/02-chunk-index.md).*
 
 A **vector database** (we use **Qdrant**) stores vectors plus their metadata (paper id, section,
 text) and answers "give me the k vectors closest to this one".
@@ -265,8 +265,11 @@ where each vector links to its neighbours, so a search hops through the graph to
 instead of scanning everything. "Approximate" means it can occasionally miss the true closest
 vector, in exchange for being orders of magnitude faster.
 
-Qdrant also supports **filters** (e.g. only papers after 2023, only cs.CL) and **sparse vectors**,
-which is how we also do keyword search in the same database.
+Qdrant also supports **filters** (e.g. only papers after 2023, only cs.CL) and **sparse vectors**
+for keyword search. We keep keyword search in a separate BM25 library instead: in Qdrant's
+embedded mode (no server, what we use until Part 7) sparse search was ~20× slower than dense
+search. Embedded mode also searches by brute force; HNSW is what the Qdrant *server* builds.
+Details in [02-chunk-index.md](parts/02-chunk-index.md#why-two-engines-qdrant--bm25s-instead-of-one).
 
 #### Go deeper
 - **Read:** Qdrant, [What is a vector database?](https://qdrant.tech/articles/what-is-a-vector-database/);
@@ -288,7 +291,7 @@ which is how we also do keyword search in the same database.
 
 ## 7. Keyword search (BM25) and hybrid search
 
-*Built in Part 2.*
+*Built in Part 2 ✅. Deep dive: [02-chunk-index.md](parts/02-chunk-index.md).*
 
 **BM25** is the classic search-engine ranking: a document scores high if it contains the query's
 words, especially **rare** words (appearing in few documents), and it doesn't reward repetition
@@ -306,6 +309,10 @@ search**: run both, then merge the two ranked lists. A simple, robust merge is *
 Fusion (RRF)**: each chunk scores `1/(60 + rank)` in each list, and the scores are summed. A chunk
 ranked well by both rises to the top. RRF uses only ranks, so you never have to compare a cosine
 score with a BM25 score, which are on different scales.
+
+In PaperPilot: each retriever passes its top 50 to `rrf()` in
+[search.py](../src/paperpilot/indexing/search.py), and `paperpilot search --mode dense|bm25|hybrid`
+lets you compare the three.
 
 #### Go deeper
 - **Read:** the [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) (Cormack et

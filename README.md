@@ -31,7 +31,7 @@ flowchart LR
 |---|------|--------|
 | 0 | Project setup: uv, config, CLI, lint, tests, CI | ✅ |
 | 1 | [Data ingestion](docs/parts/01-ingest.md): arXiv API, HTML/PDF parsing, DVC | ✅ |
-| 2 | Chunking & hybrid indexing (Qdrant + BM25) | ⬜ |
+| 2 | [Chunking & hybrid search](docs/parts/02-chunk-index.md): Qdrant + BM25, RRF | ✅ |
 | 3 | Evaluation dataset: QASPER + synthetic Q&A, split by paper | ⬜ |
 | 4 | Baseline RAG pipeline + metrics in MLflow | ⬜ |
 | 5 | Fine-tune the embedding model | ⬜ |
@@ -60,12 +60,13 @@ they fit together.
 ## Quickstart
 
 ```bash
-make install            # uv sync + pre-commit hooks
+make install            # uv sync --extra ml + pre-commit hooks
 cp .env.example .env    # add a free Groq API key
 uv run paperpilot info  # show active config
 make check              # lint + typecheck + tests
-uv run dvc repro        # rebuild the data pipeline (Part 1: ~2,000 arXiv papers)
-uv run dvc metrics show # corpus statistics
+uv run dvc repro        # rebuild the pipeline: ingest -> chunk -> index
+uv run dvc metrics show # corpus, chunk and index statistics
+uv run paperpilot search "How are the LoRA matrices initialized?"
 ```
 
 ## Tech stack

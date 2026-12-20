@@ -57,5 +57,52 @@ def ingest(
     )
 
 
+@app.command()
+def chunk() -> None:
+    """Part 2: split papers.jsonl into chunks (data/processed/chunks.jsonl)."""
+    from paperpilot.indexing import pipeline
+
+    settings = get_settings()
+    stats = pipeline.run_chunk(settings)
+    typer.echo(
+        f"Wrote {stats['chunks']} chunks from {stats['papers']} papers to {settings.chunks_path} "
+        f"(median {stats['tokens_p50']} tokens; over the model limit: "
+        f"{stats['embedding_over_limit']})"
+    )
+
+
+@app.command()
+def index() -> None:
+    """Part 2: embed the chunks into Qdrant and build the BM25 keyword index."""
+    from paperpilot.indexing import pipeline
+
+    stats = pipeline.run_index(get_settings())
+    typer.echo(
+        f"Indexed {stats['chunks_indexed']} chunks on {stats['device']} "
+        f"(embedding took {stats['embed_seconds']} s)"
+    )
+
+
+@app.command()
+def search(
+    query: str,
+    k: Annotated[int, typer.Option("-k", help="Number of results.")] = 5,
+    mode: Annotated[
+        str, typer.Option(help="dense (meaning), bm25 (keywords) or hybrid (both, fused).")
+    ] = "hybrid",
+) -> None:
+    """Part 2: search the indexed chunks."""
+    from paperpilot.indexing import pipeline
+
+    if mode not in ("dense", "bm25", "hybrid"):
+        raise typer.BadParameter("mode must be dense, bm25 or hybrid")
+    retriever = pipeline.load_retriever(get_settings())
+    for rank, hit in enumerate(retriever.search(query, k=k, mode=mode), start=1):  # type: ignore[arg-type]
+        c = hit.chunk
+        typer.echo(f"\n{rank}. [{hit.score:.4f}] {c.chunk_id}  {c.title}\n   § {c.section}")
+        preview = " ".join(c.text.split())
+        typer.echo(f"   {preview[:300]}{'...' if len(preview) > 300 else ''}")
+
+
 if __name__ == "__main__":
     app()
