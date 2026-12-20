@@ -17,6 +17,29 @@ Portfolio project: every part should end in something measurable and demo-able.
 - Log every experiment (params, metrics, artifacts) to MLflow.
 - `make check` (ruff, mypy, pytest) must pass before a PR. Unit tests must not need network or GPU.
 
+## Model routing (subagents in `.claude/agents/`)
+Delegate work to the subagent that fits instead of doing it in the main conversation:
+
+| Task | Subagent | Model |
+|---|---|---|
+| Finding code, "where is X", "how does Y work" | code-searcher | Haiku, low |
+| Running `make check` / pytest and reporting failures | test-runner | Haiku, low |
+| Mechanical edits: renames, boilerplate, Settings fields, docstrings, lint fixes | quick-editor | Haiku, medium |
+| Writing or editing code for a scoped task | implementer | Opus, medium |
+| Part docs + `concepts.md` + "Go deeper" | docs-writer | Sonnet, high |
+| Technical accuracy of the docs vs the code | docs-checker | Opus, medium |
+| Reviewing a finished change / a part before its PR | reviewer | Opus, high |
+| Designing a new part; hard bugs Opus could not fix | architect | Fable, high |
+| Eval failure analysis; training experiment design | ml-analyst | Fable, high |
+
+Rules:
+- Search with code-searcher before reading many files yourself.
+- Typical flow for a part: architect (plan) → implementer / quick-editor → test-runner → docs-writer → docs-checker → reviewer → PR.
+- quick-editor hands back ("Needs implementer") when a task needs design or new logic; pass it on, don't retry it on Haiku.
+- If a subagent fails a task once, move it up one level (Haiku → Sonnet → Opus → Fable). Don't retry the same model three times.
+- Fable agents are the most expensive: architect once per part and as the last escalation; ml-analyst after an eval or training run.
+- Use reviewer for larger changes or after a failed fix, not for every small edit.
+
 ## Data contracts between parts
 - Part 1 writes `data/processed/papers.jsonl`: one paper per line
   `{paper_id, title, authors, abstract, categories, published, sections: [{heading, text}]}`.
