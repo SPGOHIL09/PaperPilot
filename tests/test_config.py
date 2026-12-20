@@ -1,3 +1,4 @@
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -23,3 +24,12 @@ def test_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.llm_api_key is not None
     assert s.llm_api_key.get_secret_value() == "secret"
     assert "secret" not in repr(s)
+
+
+def test_submitted_before() -> None:
+    s = Settings(_env_file=None)
+    default = s.submitted_before()
+    assert default.day == 1
+    assert (date.today() - default).days >= 28  # at least a month back, for ar5iv's lag
+    pinned = Settings(_env_file=None, arxiv_submitted_before=date(2025, 6, 1))
+    assert pinned.submitted_before() == date(2025, 6, 1)

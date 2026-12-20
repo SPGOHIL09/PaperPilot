@@ -25,3 +25,6 @@ qdrant_storage/
 .idea/
 .vscode/
 *.ipynb_checkpoints
+
+# Personal learning experiments (see docs/concepts.md)
+/playground/

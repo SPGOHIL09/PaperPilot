@@ -5,8 +5,13 @@ description = "Production RAG over AI research papers with a fine-tuned retrieve
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 dependencies = [
+    "arxiv>=4.1.0",
+    "beautifulsoup4>=4.15.0",
+    "httpx>=0.29.0",
+    "lxml>=6.2.1",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
+    "pymupdf4llm>=2.2",
     "typer>=0.12",
 ]
 
@@ -15,6 +20,7 @@ paperpilot = "paperpilot.cli:app"
 
 [dependency-groups]
 dev = [
+    "dvc>=3.67.1",
     "mypy>=1.10",
     "pre-commit>=3.7",
     "pytest>=8.2",

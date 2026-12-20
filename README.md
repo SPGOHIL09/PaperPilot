@@ -30,7 +30,7 @@ flowchart LR
 | # | Part | Status |
 |---|------|--------|
 | 0 | Project setup: uv, config, CLI, lint, tests, CI | ✅ |
-| 1 | Data ingestion: arXiv download, PDF parsing, DVC | ⬜ |
+| 1 | [Data ingestion](docs/parts/01-ingest.md): arXiv API, HTML/PDF parsing, DVC | ✅ |
 | 2 | Chunking & hybrid indexing (Qdrant + BM25) | ⬜ |
 | 3 | Evaluation dataset: QASPER + synthetic Q&A, split by paper | ⬜ |
 | 4 | Baseline RAG pipeline + metrics in MLflow | ⬜ |
@@ -41,6 +41,12 @@ flowchart LR
 | 9 | Cloud deployment | ⬜ |
 | 10 | Monitoring, drift detection, retraining loop | ⬜ |
 | 11 | Showcase: results table, demo video | ⬜ |
+
+Each part has a write-up in [docs/parts/](docs/parts/): what it does, the concepts behind it,
+and the design trade-offs.
+
+New to RAG or MLOps? Start with the [concept guide](docs/concepts.md): the big ideas and how
+they fit together.
 
 ## Results
 
@@ -58,6 +64,8 @@ make install            # uv sync + pre-commit hooks
 cp .env.example .env    # add a free Groq API key
 uv run paperpilot info  # show active config
 make check              # lint + typecheck + tests
+uv run dvc repro        # rebuild the data pipeline (Part 1: ~2,000 arXiv papers)
+uv run dvc metrics show # corpus statistics
 ```
 
 ## Tech stack

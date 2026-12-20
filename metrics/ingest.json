@@ -1,0 +1,17 @@
+{
+  "papers_requested": 2000,
+  "papers_written": 1998,
+  "by_source": {
+    "ar5iv": 1958,
+    "pdf": 40
+  },
+  "no_text": 2,
+  "too_short": 0,
+  "avg_sections_per_paper": 26.7,
+  "avg_chars_per_paper": 75619,
+  "skipped_ids": [
+    "2609.35445",
+    "2609.35674"
+  ],
+  "submitted_before": "2026-10-01"
+}

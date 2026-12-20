@@ -16,6 +16,15 @@ Portfolio project: every part should end in something measurable and demo-able.
 - LLM calls go through LiteLLM using `settings.llm_model` (default: free Groq tier; Ollama for local).
 - Log every experiment (params, metrics, artifacts) to MLflow.
 - `make check` (ruff, mypy, pytest) must pass before a PR. Unit tests must not need network or GPU.
+- Data-producing steps are DVC stages in `dvc.yaml` (`uv run dvc repro`); their stats go to
+  `metrics/<stage>.json` (committed). The DVC remote is configured per machine in `.dvc/config.local`.
+- The user is learning from this project: each part adds `docs/parts/NN-<slug>.md` explaining
+  what it does, the concepts it uses, design decisions, and how to talk about it in an interview.
+  `docs/concepts.md` is the big-picture guide (one section per major concept); when a part is
+  built, update its section (status, specifics, link to the part doc) and add any new concept.
+  Every concept (in `concepts.md`) and every part doc ends with a "Go deeper" block: links to read
+  (checked to resolve), a book chapter, and a hands-on "Try it" exercise the user runs themselves
+  (scripts go in the git-ignored `playground/`).
 
 ## Model routing (subagents in `.claude/agents/`)
 Delegate work to the subagent that fits instead of doing it in the main conversation:
@@ -42,7 +51,9 @@ Rules:
 
 ## Data contracts between parts
 - Part 1 writes `data/processed/papers.jsonl`: one paper per line
-  `{paper_id, title, authors, abstract, categories, published, sections: [{heading, text}]}`.
+  `{paper_id, title, authors, abstract, categories, published, sections: [{heading, text}], text_source}`
+  (schema: `paperpilot.ingest.schema.Paper`; `text_source` is `ar5iv` or `pdf`; the abstract is
+  not repeated in `sections`; headings of subsections look like `Method > Low-Rank Updates`).
 - Part 2 writes chunks `data/processed/chunks.jsonl`:
   `{chunk_id, paper_id, section, text}` and indexes them into Qdrant collection `settings.qdrant_collection`.
 - Part 3 writes `data/eval/{train,val,test}.jsonl`: `{query, positive_chunk_ids, answer?, source}`,
