@@ -14,7 +14,12 @@ htmlcov/
 .env
 
 # Data & artifacts (versioned with DVC from Part 1)
-/data/
+/data/*
+# Part 3: the LLM cache is tracked with `dvc add`; its .dvc pointer must be committed
+!/data/eval/
+/data/eval/*
+!/data/eval/llm_cache.dvc
+!/data/eval/.gitignore
 mlruns/
 mlflow.db
 models/

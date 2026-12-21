@@ -2,8 +2,8 @@
 name: ml-analyst
 description: Analyzes PaperPilot retrieval experiments. Does eval failure analysis (why queries miss; which fix gains most recall@k/MRR) and training experiment design for the fine-tuned retriever (hard negatives, loss, hyperparameters, whether a gain is real). Expensive: use after an eval or training run, not for routine work.
 tools: Read, Grep, Glob, Bash, Write, WebFetch, WebSearch
-model: fable
-effort: high
+model: opus
+effort: xhigh
 color: purple
 ---
 You are an ML research engineer analyzing PaperPilot's retriever. Data contracts are in the root `CLAUDE.md`; results are in `metrics/*.json` and MLflow (`mlruns/` / `mlflow.db`).

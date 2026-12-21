@@ -7,6 +7,7 @@ stages:
     deps:
       - src/paperpilot/ingest
       - configs/seed_papers.txt
+      - data/external/qasper/paper_ids.txt
     outs:
       - data/raw:
           persist: true  # download cache: keep it between runs, never re-download
@@ -41,4 +42,105 @@ stages:
       - data/index  # Qdrant (embedded) + BM25: versioned, so `dvc checkout` restores an index
     metrics:
       - metrics/index.json:
+          cache: false
+
+  # Part 3: evaluation dataset. Settings (seed, split ratios, models, thresholds) live in config.py.
+  # Order of a full build:
+  #   1. `uv run dvc repro index eval_qasper` (QASPER ids -> ingest -> chunk -> index; questions)
+  #   2. export the LLM requests, answer them on Colab, `paperpilot eval import-responses ...`
+  #   3. after EACH Colab import: `uv run dvc add data/eval/llm_cache`, then
+  #      `uv run dvc repro eval_synth` (and eval_label, eval_retrieval downstream)
+  qasper_download:
+    cmd: uv run paperpilot eval qasper-download
+    deps:
+      - src/paperpilot/evaluation/qasper.py
+      - src/paperpilot/config.py  # qasper_splits chooses the ids in paper_ids.txt
+    outs:
+      - data/external/qasper:
+          persist: true  # download cache: archives already extracted are not fetched again
+    metrics:
+      - metrics/qasper_download.json:
+          cache: false
+
+  eval_qasper:
+    cmd: uv run paperpilot eval qasper
+    deps:
+      - data/external/qasper
+      - data/processed/papers.jsonl
+      - src/paperpilot/evaluation/qasper.py
+      - src/paperpilot/evaluation/schema.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/config.py
+    outs:
+      - data/eval/qasper_questions.jsonl
+    metrics:
+      - metrics/eval_qasper.json:
+          cache: false
+
+  # Reads LLM answers from the cache only (no LLM calls). data/eval/llm_cache is filled by
+  # `paperpilot eval import-responses` (answers computed on Colab) and tracked with
+  # `dvc add data/eval/llm_cache`, so it is a dependency here, not an output.
+  eval_synth:
+    cmd: uv run paperpilot eval synth
+    deps:
+      - data/processed/papers.jsonl
+      - data/external/qasper/paper_ids.txt  # QASPER papers get no synthetic questions
+      - data/eval/llm_cache
+      - src/paperpilot/evaluation/passages.py
+      - src/paperpilot/evaluation/synth.py
+      - src/paperpilot/evaluation/judge.py
+      - src/paperpilot/evaluation/filters.py
+      - src/paperpilot/evaluation/align.py  # normalize() for the evidence-length filter
+      - src/paperpilot/evaluation/llm.py
+      - src/paperpilot/evaluation/splits.py
+      - src/paperpilot/evaluation/schema.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/indexing/bm25.py  # tokenizer of the lexical-overlap filter
+      - src/paperpilot/config.py
+    outs:
+      - data/eval/synth_questions.jsonl
+    metrics:
+      - metrics/eval_synth.json:
+          cache: false
+
+  eval_label:
+    cmd: uv run paperpilot eval label
+    deps:
+      - data/eval/qasper_questions.jsonl
+      - data/eval/synth_questions.jsonl
+      - data/processed/chunks.jsonl
+      - src/paperpilot/evaluation/align.py
+      - src/paperpilot/evaluation/splits.py
+      - src/paperpilot/evaluation/schema.py
+      - src/paperpilot/evaluation/filters.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/indexing/bm25.py
+      - src/paperpilot/config.py
+    outs:
+      - data/eval/train.jsonl
+      - data/eval/val.jsonl
+      - data/eval/test.jsonl
+    metrics:
+      - metrics/eval_dataset.json:
+          cache: false
+
+  eval_retrieval:
+    cmd: uv run --extra ml paperpilot eval retrieval --split val --mode all
+    deps:
+      - data/eval/val.jsonl
+      - data/index
+      - data/processed/chunks.jsonl  # its digest must match the labels' and the index's
+      - metrics/index.json  # chunks_digest of the index
+      - metrics/eval_dataset.json  # chunks_digest of the labels
+      - src/paperpilot/evaluation/metrics.py
+      - src/paperpilot/evaluation/align.py  # coverage(): positives' indexed text vs evidence
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/indexing/pipeline.py
+      - src/paperpilot/indexing/search.py
+      - src/paperpilot/indexing/store.py
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/bm25.py
+      - src/paperpilot/config.py
+    metrics:
+      - metrics/eval_retrieval.json:
           cache: false

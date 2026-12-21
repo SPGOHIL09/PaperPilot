@@ -209,6 +209,28 @@ def test_build_index_then_search_all_modes(tmp_path: Path) -> None:
     client.close()
 
 
+def test_run_index_records_the_chunks_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paperpilot.config import Settings
+    from paperpilot.indexing import pipeline
+    from paperpilot.utils.hashing import sha256_files
+
+    settings = Settings(
+        _env_file=None,
+        data_dir=tmp_path / "data",
+        metrics_dir=tmp_path / "metrics",
+        qdrant_location=str(tmp_path / "qdrant"),
+        device="cpu",
+    )
+    settings.processed_dir.mkdir(parents=True)
+    settings.chunks_path.write_text("".join(c.model_dump_json() + "\n" for c in make_chunks()))
+    monkeypatch.setattr(pipeline, "_encoder", lambda settings: HashEncoder())
+    stats = pipeline.run_index(settings)
+    saved = json.loads((settings.metrics_dir / "index.json").read_text())
+    assert saved["chunks_digest"] == stats["chunks_digest"] == sha256_files([settings.chunks_path])
+
+
 # ---------- CLI ----------
 
 

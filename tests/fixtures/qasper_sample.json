@@ -1,0 +1,188 @@
+{
+  "1912.01214": {
+    "title": "Cross-lingual Pre-training Based Transfer for Zero-shot Neural Machine Translation",
+    "abstract": "Transfer learning between different language pairs has shown its effectiveness for Neural Machine Translation (NMT) in low-resource scenario.",
+    "full_text": [
+      {
+        "section_name": "Introduction",
+        "paragraphs": [
+          "Although Neural Machine Translation (NMT) has dominated recent research on translation tasks BIBREF0, BIBREF1, NMT heavily relies on large-scale parallel data, resulting in poor performance on low-resource or zero-resource language pairs BIBREF3."
+        ]
+      },
+      {
+        "section_name": "Experiments ::: Main Results",
+        "paragraphs": [
+          "Table TABREF19 and TABREF26 report zero-shot results on Europarl and Multi-UN evaluation sets, respectively. We compare our approaches with related approaches of pivoting, multilingual NMT (MNMT) BIBREF19, and cross-lingual transfer without pretraining BIBREF16."
+        ]
+      }
+    ],
+    "qas": [
+      {
+        "question": "which multilingual approaches do they compare with?",
+        "question_id": "b6f15fb6279b82e34a5bf4828b7b5ddabfdf1d54",
+        "nlp_background": "",
+        "topic_background": "",
+        "paper_read": "",
+        "search_query": "",
+        "question_writer": "c1fbdd7a261021041f75fbe00a55b4c386ebbbb4",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": ["BIBREF19", "BIBREF20"],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [
+                "Table TABREF19 and TABREF26 report zero-shot results on Europarl and Multi-UN evaluation sets, respectively. We compare our approaches with related approaches of pivoting, multilingual NMT (MNMT) BIBREF19, and cross-lingual transfer without pretraining BIBREF16."
+              ],
+              "highlighted_evidence": [
+                "We compare our approaches with related approaches of pivoting, multilingual NMT (MNMT) BIBREF19, and cross-lingual transfer without pretraining BIBREF16. "
+              ]
+            },
+            "annotation_id": "819898a2daf67225307aaf59d8048987c06b0c03",
+            "worker_id": "c1018a31c3272ce74964a3280069f62f314a1a58"
+          },
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": ["multilingual NMT (MNMT) BIBREF19"],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [
+                "Table TABREF19 and TABREF26 report zero-shot results on Europarl and Multi-UN evaluation sets, respectively. We compare our approaches with related approaches of pivoting, multilingual NMT (MNMT) BIBREF19, and cross-lingual transfer without pretraining BIBREF16."
+              ],
+              "highlighted_evidence": [
+                "We compare our approaches with related approaches of pivoting, multilingual NMT (MNMT) BIBREF19, and cross-lingual transfer without pretraining BIBREF16."
+              ]
+            },
+            "annotation_id": "a1",
+            "worker_id": "w2"
+          }
+        ]
+      },
+      {
+        "question": "Why do low-resource pairs perform poorly?",
+        "question_id": "q-free-form",
+        "nlp_background": "",
+        "topic_background": "",
+        "paper_read": "",
+        "search_query": "",
+        "question_writer": "w3",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": true,
+              "extractive_spans": [],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [],
+              "highlighted_evidence": []
+            },
+            "annotation_id": "a2",
+            "worker_id": "w4"
+          },
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": [],
+              "yes_no": null,
+              "free_form_answer": "NMT relies on large-scale parallel data",
+              "evidence": [
+                "Although Neural Machine Translation (NMT) has dominated recent research on translation tasks BIBREF0, BIBREF1, NMT heavily relies on large-scale parallel data, resulting in poor performance on low-resource or zero-resource language pairs BIBREF3."
+              ],
+              "highlighted_evidence": []
+            },
+            "annotation_id": "a3",
+            "worker_id": "w5"
+          }
+        ]
+      },
+      {
+        "question": "Do they evaluate on Europarl?",
+        "question_id": "q-yes-no",
+        "nlp_background": "",
+        "topic_background": "",
+        "paper_read": "",
+        "search_query": "",
+        "question_writer": "w3",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": [],
+              "yes_no": true,
+              "free_form_answer": "",
+              "evidence": [
+                "FLOAT SELECTED: Table 2: Results on Europarl test set.",
+                "Table TABREF19 and TABREF26 report zero-shot results on Europarl and Multi-UN evaluation sets, respectively."
+              ],
+              "highlighted_evidence": [
+                "FLOAT SELECTED: Table 2: Results on Europarl test set.",
+                "Table TABREF19 and TABREF26 report zero-shot results on Europarl and Multi-UN evaluation sets, respectively."
+              ]
+            },
+            "annotation_id": "a4",
+            "worker_id": "w6"
+          }
+        ]
+      },
+      {
+        "question": "How long did training take?",
+        "question_id": "q-unanswerable",
+        "nlp_background": "",
+        "topic_background": "",
+        "paper_read": "",
+        "search_query": "",
+        "question_writer": "w3",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": true,
+              "extractive_spans": [],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [],
+              "highlighted_evidence": []
+            },
+            "annotation_id": "a5",
+            "worker_id": "w7"
+          }
+        ]
+      },
+      {
+        "question": "What BLEU do they get on Multi-UN?",
+        "question_id": "q-figure-only",
+        "nlp_background": "",
+        "topic_background": "",
+        "paper_read": "",
+        "search_query": "",
+        "question_writer": "w3",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": ["34.2"],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": ["FLOAT SELECTED: Table 3: Results on Multi-UN test set."],
+              "highlighted_evidence": ["FLOAT SELECTED: Table 3: Results on Multi-UN test set."]
+            },
+            "annotation_id": "a6",
+            "worker_id": "w8"
+          }
+        ]
+      }
+    ],
+    "figures_and_tables": [
+      {"file": "2-Table2-1.png", "caption": "Table 2: Results on Europarl test set."},
+      {"file": "3-Table3-1.png", "caption": "Table 3: Results on Multi-UN test set."}
+    ]
+  },
+  "2004.00001": {
+    "title": "A Second Paper",
+    "abstract": "We study something else.",
+    "full_text": [],
+    "qas": [],
+    "figures_and_tables": []
+  }
+}

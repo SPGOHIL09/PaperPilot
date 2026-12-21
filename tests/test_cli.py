@@ -9,3 +9,20 @@ def test_info_command() -> None:
     assert result.exit_code == 0
     assert f"paperpilot {__version__}" in result.stdout
     assert "embedding_model" in result.stdout
+
+
+def test_eval_help_lists_commands() -> None:
+    result = CliRunner().invoke(app, ["eval", "--help"])
+    assert result.exit_code == 0
+    for command in (
+        "qasper-download",
+        "qasper",
+        "synth-export",
+        "import-responses",
+        "synth",
+        "label",
+        "retrieval",
+        "show",
+        "audit",
+    ):
+        assert command in result.stdout

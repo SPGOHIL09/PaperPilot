@@ -5,8 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import arxiv
 import httpx
 import pytest
+import requests
 from typer.testing import CliRunner
 
 from paperpilot.cli import app
@@ -15,12 +17,19 @@ from paperpilot.ingest.fulltext import FullTextFetcher
 from paperpilot.ingest.http import PoliteClient
 from paperpilot.ingest.metadata import (
     category_query,
+    fetch_by_ids,
     fetch_metadata,
     load_seed_ids,
     strip_version,
     to_meta,
 )
-from paperpilot.ingest.pipeline import build_corpus, load_or_fetch_metadata
+from paperpilot.ingest.pipeline import (
+    build_corpus,
+    load_extra_ids,
+    load_or_fetch_extra_metadata,
+    load_or_fetch_metadata,
+    run_ingest,
+)
 from paperpilot.ingest.schema import Paper, PaperMeta, Section
 
 LONG_TEXT = "Low-rank adaptation. " * 20
@@ -89,6 +98,29 @@ def test_fetch_metadata_seeds_first_deduplicated_and_capped() -> None:
     client = FakeArxivClient(seeds=["1", "2"], recent=["3v1", "2v1", "4", "5"])
     metas = fetch_metadata(["cs.CL"], 4, date(2026, 11, 1), ["1", "2"], client=client)  # type: ignore[arg-type]
     assert [m.paper_id for m in metas] == ["1", "2", "3", "4"]
+
+
+class FakeIdClient:
+    """Resolves ids in `known`; a batch containing 'bad' fails like a 400 from arXiv."""
+
+    def __init__(self, known: set[str]) -> None:
+        self.known = known
+        self.batches: list[list[str]] = []
+
+    def results(self, search: Any) -> Any:
+        self.batches.append(list(search.id_list))
+        if "bad" in search.id_list:
+            raise arxiv.HTTPError("url", 0, 400)
+        return (fake_result(i) for i in search.id_list if i in self.known)
+
+
+def test_fetch_by_ids_batches_and_skips_unresolvable() -> None:
+    client = FakeIdClient(known={"1", "2", "4"})
+    metas, failed = fetch_by_ids(["1", "bad", "2", "3", "4"], client=client, batch_size=3)  # type: ignore[arg-type]
+    assert [m.paper_id for m in metas] == ["1", "2", "4"]
+    assert failed == ["bad"]  # its request errored; "3" was answered but doesn't exist
+    # The failing batch was retried id by id.
+    assert client.batches == [["1", "bad", "2"], ["1"], ["bad"], ["2"], ["3", "4"]]
 
 
 # ---------- HTTP client ----------
@@ -242,3 +274,186 @@ def test_ingest_command(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
     assert seen == {"max": 10, "refresh": True}
     assert "Wrote 9/10 papers" in result.stdout
+
+
+# ---------- extra ids (QASPER papers) ----------
+
+
+def extra_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        data_dir=tmp_path,
+        metrics_dir=tmp_path / "metrics",
+        min_paper_chars=100,
+        arxiv_max_papers=2,
+        arxiv_submitted_before=date(2026, 10, 1),
+        arxiv_seed_file=tmp_path / "no-seeds.txt",
+    )
+
+
+def write_extra_ids(settings: Settings, text: str) -> Path:
+    path = settings.qasper_ids_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_extra_ids_keep_cached_papers_and_fetch_only_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "paperpilot.ingest.pipeline.fetch_metadata",
+        lambda **kwargs: [make_meta("r1"), make_meta("r2")],
+    )
+    metas, _ = load_or_fetch_metadata(extra_settings(tmp_path), refresh=False)  # recent cache
+
+    asked: list[list[str]] = []
+
+    def fake_by_ids(ids: list[str], **kwargs: Any) -> tuple[list[PaperMeta], list[str]]:
+        asked.append(ids)
+        return [make_meta(i) for i in ids if i != "gone"], []
+
+    def no_recent_fetch(**kwargs: Any) -> list[PaperMeta]:
+        raise AssertionError("cached recent papers must not be refetched")
+
+    monkeypatch.setattr("paperpilot.ingest.pipeline.fetch_by_ids", fake_by_ids)
+    monkeypatch.setattr("paperpilot.ingest.pipeline.fetch_metadata", no_recent_fetch)
+    settings = extra_settings(tmp_path)
+    ids_file = write_extra_ids(settings, "1909.00001v2\nr1\ngone\n1909.00001\n")
+
+    metas, _ = load_or_fetch_metadata(settings, refresh=False)
+    assert [m.paper_id for m in metas] == ["r1", "r2"]  # recent papers kept, nothing evicted
+    known = {m.paper_id for m in metas}
+    requested = load_extra_ids(settings)
+    assert requested == ["1909.00001", "r1", "gone"]  # version stripped, de-duplicated
+
+    extras, stats = load_or_fetch_extra_metadata(settings, requested, known)
+    assert [m.paper_id for m in extras] == ["1909.00001"]  # r1 is already in the corpus
+    assert asked == [["1909.00001", "gone"]]  # only ids missing from the caches
+    assert stats == {
+        "extra_ids_requested": 3,
+        "extra_ids_unresolved": 1,
+        "extra_ids_failed": 0,
+        "extra_papers_fetched": 2,
+        "extra_papers_already_in_corpus": 1,
+    }
+
+    # Second run: everything is cached (including the unresolvable id), arXiv isn't asked.
+    ids_file.write_text(ids_file.read_text() + "1909.00002\n")
+    requested = load_extra_ids(settings)
+    extras, _ = load_or_fetch_extra_metadata(settings, requested, known)
+    assert [m.paper_id for m in extras] == ["1909.00001", "1909.00002"]
+    assert asked[1:] == [["1909.00002"]]
+    assert (tmp_path / "raw" / "metadata.jsonl").read_text().count("\n") == 2  # untouched
+
+
+def test_missing_extra_id_file_is_skipped(tmp_path: Path) -> None:
+    settings = extra_settings(tmp_path)
+    assert settings.qasper_ids_path == tmp_path / "external" / "qasper" / "paper_ids.txt"
+    assert load_extra_ids(settings) == []
+    extras, stats = load_or_fetch_extra_metadata(settings, [], {"r1"})
+    assert extras == []
+    assert stats["extra_ids_requested"] == 0
+
+
+def test_failed_requests_are_not_remembered_as_unresolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FlakyClient:
+        """'down' errors like a 503 (alone or in a batch); 'gone' is answered but not found."""
+
+        def __init__(self) -> None:
+            self.fail = True
+
+        def results(self, search: Any) -> Any:
+            if self.fail and "down" in search.id_list:
+                raise arxiv.HTTPError("url", 0, 503)
+            return (fake_result(i) for i in search.id_list if i != "gone")
+
+    client = FlakyClient()
+    monkeypatch.setattr("paperpilot.ingest.metadata.default_client", lambda: client)
+    settings = extra_settings(tmp_path)
+    unresolved_file = settings.raw_dir / "metadata_extra_unresolved.txt"
+
+    extras, stats = load_or_fetch_extra_metadata(settings, ["ok", "down", "gone"], set())
+    assert [m.paper_id for m in extras] == ["ok"]
+    assert unresolved_file.read_text() == "gone\n"  # not "down": its request failed
+    assert stats["extra_ids_unresolved"] == 1 and stats["extra_ids_failed"] == 1
+
+    client.fail = False  # arXiv is back: the next run retries "down" only
+    extras, stats = load_or_fetch_extra_metadata(settings, ["ok", "down", "gone"], set())
+    assert [m.paper_id for m in extras] == ["ok", "down"]
+    assert stats["extra_ids_failed"] == 0
+
+
+def test_network_error_keeps_earlier_batches_and_retries_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = extra_settings(tmp_path)
+    cache = settings.raw_dir / "metadata_extra.jsonl"
+
+    class DroppingClient:
+        """Batch 1 works; batch 2 loses the connection (after batch 1 must be on disk)."""
+
+        def __init__(self) -> None:
+            self.calls: list[list[str]] = []
+
+        def results(self, search: Any) -> Any:
+            self.calls.append(list(search.id_list))
+            if len(self.calls) == 2:
+                assert cache.read_text().count("\n") == 2  # batch 1 already saved
+                raise requests.ConnectionError("connection reset")
+            return (fake_result(i) for i in search.id_list)
+
+    client = DroppingClient()
+    monkeypatch.setattr("paperpilot.ingest.metadata.default_client", lambda: client)
+    real = fetch_by_ids
+    monkeypatch.setattr(
+        "paperpilot.ingest.pipeline.fetch_by_ids",
+        lambda ids, **kwargs: real(ids, batch_size=2, **kwargs),
+    )
+    extras, stats = load_or_fetch_extra_metadata(settings, ["a", "b", "c", "d"], set())
+    assert [m.paper_id for m in extras] == ["a", "b"]
+    assert client.calls == [["a", "b"], ["c", "d"]]  # no id-by-id retries on a network error
+    assert stats["extra_ids_failed"] == 2 and stats["extra_ids_unresolved"] == 0
+    assert (settings.raw_dir / "metadata_extra_unresolved.txt").read_text() == ""
+    assert [json.loads(line)["paper_id"] for line in cache.read_text().splitlines()] == ["a", "b"]
+
+
+def test_run_ingest_adds_extra_papers_without_duplicates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeds = tmp_path / "seeds.txt"
+    seeds.write_text("s1\n")
+    settings = extra_settings(tmp_path).model_copy(update={"arxiv_seed_file": seeds})
+    write_extra_ids(settings, "s1\nr1\nq1\nq2\n")
+
+    monkeypatch.setattr(
+        "paperpilot.ingest.pipeline.fetch_metadata",
+        lambda **kwargs: [make_meta("s1"), make_meta("r1")],
+    )
+    monkeypatch.setattr(
+        "paperpilot.ingest.pipeline.fetch_by_ids",
+        lambda ids, **kwargs: ([make_meta(i) for i in ids], []),
+    )
+    texts = {i: ("ar5iv", [Section(heading="Intro", text=LONG_TEXT)]) for i in ["s1", "r1", "q1"]}
+
+    class FakeFetcher:
+        def __init__(self, *args: Any) -> None:
+            pass
+
+        def get(self, paper_id: str) -> Any:
+            return texts.get(paper_id)  # q2 has no full text
+
+    monkeypatch.setattr("paperpilot.ingest.pipeline.FullTextFetcher", FakeFetcher)
+    stats = run_ingest(settings)
+
+    ids = [json.loads(line)["paper_id"] for line in settings.papers_path.read_text().splitlines()]
+    assert ids == ["s1", "r1", "q1"]  # seed/recent papers listed again are not doubled
+    assert stats["papers_requested"] == 4
+    assert stats["extra_ids_requested"] == 4
+    assert stats["extra_papers_fetched"] == 4
+    assert stats["extra_papers_already_in_corpus"] == 2
+    assert stats["extra_papers_written"] == 3
+    saved = json.loads((settings.metrics_dir / "ingest.json").read_text())
+    assert saved["extra_papers_written"] == 3

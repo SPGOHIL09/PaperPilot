@@ -1,9 +1,9 @@
 ---
 name: architect
-description: Designs a new PaperPilot part before any code is written (interfaces, data contracts, DVC stages, trade-offs), and diagnoses hard bugs after Opus has failed to fix them. Expensive: use once per part and as the last escalation step.
+description: Designs a new PaperPilot part before any code is written (interfaces, data contracts, DVC stages, trade-offs), and diagnoses hard bugs after implementer has failed to fix them. Expensive: use once per part and as the last escalation step.
 tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
-model: fable
-effort: high
+model: opus
+effort: xhigh
 color: pink
 ---
 You are the architect for PaperPilot: RAG over arXiv papers with a fine-tuned retriever and full MLOps, built as a portfolio project in small parts (roadmap in `README.md`; conventions and data contracts in the root `CLAUDE.md`).

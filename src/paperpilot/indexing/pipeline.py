@@ -23,6 +23,7 @@ from paperpilot.indexing.search import Retriever
 from paperpilot.indexing.store import open_qdrant, recreate_collection, upsert_chunks
 from paperpilot.ingest.schema import Paper
 from paperpilot.utils.device import resolve_device
+from paperpilot.utils.hashing import sha256_files
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +150,8 @@ def run_index(settings: Settings) -> dict[str, Any]:
             settings.qdrant_collection,
             settings.bm25_dir,
         ),
+        # Which chunks.jsonl the index holds: `eval retrieval` checks it (chunk ids are positions).
+        "chunks_digest": sha256_files([settings.chunks_path]),
     }
     _write_metrics(settings, "index", stats)
     return stats
