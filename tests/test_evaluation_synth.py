@@ -65,6 +65,39 @@ def test_cut_off_replies_with_complete_json_still_parse() -> None:
     assert parse_judgement('{"answerable": true, "stand') is None
 
 
+def test_latex_with_invalid_escapes_is_repaired() -> None:
+    # LLMs copy LaTeX with single backslashes: `\o` and `\u` (no hex) are invalid JSON escapes.
+    reply = (
+        '{"question": "How is q0 computed?", "answer": "softplus",'
+        ' "evidence": "q_{0}=\\operatorname{softplus}(x)"}'
+    )
+    assert parse_response(reply) == {
+        "question": "How is q0 computed?",
+        "answer": "softplus",
+        "evidence": "q_{0}=\\operatorname{softplus}(x)",
+    }
+    underline = '{"question": "q", "answer": "a", "evidence": "the \\underline{best} score"}'
+    parsed = parse_response(underline)
+    assert parsed is not None
+    assert parsed["evidence"] == "the \\underline{best} score"
+
+
+def test_valid_escapes_are_unchanged() -> None:
+    reply = '{"question": "q", "answer": "a \\\\ b", "evidence": "say \\"hi\\" \\u00e9"}'
+    assert parse_response(reply) == {"question": "q", "answer": "a \\ b", "evidence": 'say "hi" é'}
+    # Mixed: an invalid escape triggers the repair, valid pairs in the same reply survive it.
+    mixed = '{"question": "q", "answer": "a \\\\ b", "evidence": "\\"x\\" \\mathbb{R}"}'
+    assert parse_response(mixed) == {
+        "question": "q",
+        "answer": "a \\ b",
+        "evidence": '"x" \\mathbb{R}',
+    }
+
+
+def test_unterminated_string_with_backslash_still_fails() -> None:
+    assert parse_response('{"question": "q", "answer": "a", "evidence": "\\alpha and') is None
+
+
 def test_build_request_contains_passage_and_rules() -> None:
     p = FakePassage()
     req = build_request(p, "ollama/qwen2.5:7b")

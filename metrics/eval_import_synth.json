@@ -1,0 +1,14 @@
+{
+  "kind": "synth",
+  "responses_file": "data/eval/batches/synth_retry_responses.jsonl",
+  "known_keys_from": [
+    "plan"
+  ],
+  "known_requests": 9026,
+  "imported": 1442,
+  "duplicates": 0,
+  "ignored_unknown_keys": 0,
+  "unusable": 0,
+  "unreadable": 0,
+  "cache_size": 9026
+}

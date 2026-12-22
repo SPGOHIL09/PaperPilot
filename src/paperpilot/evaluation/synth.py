@@ -80,13 +80,35 @@ _THINK = re.compile(r"<think>.*?(</think>|$)", re.DOTALL | re.IGNORECASE)
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
+# A backslash pair that is already a valid JSON escape (kept), or a lone backslash that is not
+# (doubled). `\\` is consumed as a pair first, and `\u` is valid only before 4 hex digits.
+_ESCAPE = re.compile(r'\\\\|\\u[0-9a-fA-F]{4}|\\(?!["\\/bfnrt])')
+
+
+def _repair_escapes(text: str) -> str:
+    """Double backslashes that do not start a valid JSON escape (LaTeX like `\\operatorname`).
+
+    LaTeX such as `\\theta` or `\\nabla` is already a valid escape (`\\t`, `\\n`) and decodes to
+    a tab/newline; that is left alone (the evidence-in-passage filter rejects those answers).
+    """
+    return _ESCAPE.sub(lambda m: m.group(0) if len(m.group(0)) > 1 else "\\\\", text)
+
+
 def extract_json_object(text: str) -> dict[str, Any] | None:
     """Find the first JSON object in an LLM reply (handles <think> blocks, fences, chatter).
 
     A reply cut off by max_tokens (finish_reason "length") still parses when its first JSON
-    object is complete: only the text after it was lost.
+    object is complete: only the text after it was lost. If nothing parses, retry once with
+    invalid backslash escapes repaired, so replies that parse as-is are never altered.
     """
     text = _THINK.sub("", text)
+    obj = _first_json_object(text)
+    if obj is None and "\\" in text:
+        obj = _first_json_object(_repair_escapes(text))
+    return obj
+
+
+def _first_json_object(text: str) -> dict[str, Any] | None:
     candidates = [m.group(1) for m in _FENCE.finditer(text)] + [text]
     decoder = json.JSONDecoder()
     for cand in candidates:

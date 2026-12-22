@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     synth_passages_per_paper: dict[str, int] = {"train": 5, "val": 3, "test": 4}
     # Tune against QASPER: metrics/eval_dataset.json splits.<split>.overlap_p50.qasper (overlap of
     # the question with its positive chunks), not eval_synth.json's overlap with the passage.
-    synth_max_overlap: float = 0.5
+    synth_max_overlap: float = 0.7
     synth_min_evidence_words: int = 6  # shorter synthetic evidence is too vague to map to chunks
     # `eval synth` (cache only) fails when more than this share of the LLM requests (generator +
     # judge) has no usable answer (not run yet, or errored on Colab); below it, it only warns.

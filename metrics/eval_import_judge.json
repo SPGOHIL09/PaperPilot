@@ -1,0 +1,15 @@
+{
+  "kind": "judge",
+  "responses_file": "data/eval/batches/judge_full_responses.jsonl",
+  "known_keys_from": [
+    "plan",
+    "requests_file"
+  ],
+  "known_requests": 519,
+  "imported": 496,
+  "duplicates": 0,
+  "ignored_unknown_keys": 0,
+  "unusable": 0,
+  "unreadable": 0,
+  "cache_size": 519
+}

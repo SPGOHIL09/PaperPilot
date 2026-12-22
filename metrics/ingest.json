@@ -1,17 +1,26 @@
 {
-  "papers_requested": 2000,
-  "papers_written": 1998,
+  "papers_requested": 2696,
+  "papers_written": 2691,
   "by_source": {
-    "ar5iv": 1958,
-    "pdf": 40
+    "ar5iv": 2650,
+    "pdf": 41
   },
-  "no_text": 2,
+  "no_text": 5,
   "too_short": 0,
-  "avg_sections_per_paper": 26.7,
-  "avg_chars_per_paper": 75619,
+  "avg_sections_per_paper": 23.0,
+  "avg_chars_per_paper": 63340,
   "skipped_ids": [
+    "1802.00396",
+    "1911.03353",
+    "2003.00864",
     "2609.35445",
     "2609.35674"
   ],
-  "submitted_before": "2026-10-01"
+  "submitted_before": "2026-10-01",
+  "extra_ids_requested": 697,
+  "extra_ids_unresolved": 0,
+  "extra_ids_failed": 0,
+  "extra_papers_fetched": 697,
+  "extra_papers_already_in_corpus": 1,
+  "extra_papers_written": 694
 }

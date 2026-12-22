@@ -1,0 +1,6 @@
+outs:
+- md5: f03a304dace0006393c432cd4e39fd78.dir
+  size: 4247160
+  nfiles: 2
+  hash: md5
+  path: llm_cache

@@ -1,0 +1,13 @@
+{
+  "paper_ids": 697,
+  "splits": {
+    "test": {
+      "papers": 416,
+      "questions": 1451
+    },
+    "dev": {
+      "papers": 281,
+      "questions": 1005
+    }
+  }
+}
