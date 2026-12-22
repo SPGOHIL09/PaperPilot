@@ -422,6 +422,7 @@ def judge_candidates(
     """
     cache = JsonlCache(cache_dir(settings), judge.KIND)
     verdicts: dict[str, bool | None] = {}
+    parse_errors = 0
     for c in candidates:
         if c.question.split not in JUDGED_SPLITS:
             continue
@@ -431,9 +432,16 @@ def judge_candidates(
         if text is not None:
             if verdict is None:
                 stats["judge_parse_errors"] += 1
+                parse_errors += 1
             else:
                 stats["judge_accepted" if verdict else "judge_rejected"] += 1
         verdicts[c.question.query_id] = verdict
+    if parse_errors:
+        log.warning(
+            "%d judge replies are unparseable: those val/test questions are dropped. The replies "
+            "are cached; change the judge prompt version to redo them.",
+            parse_errors,
+        )
     return verdicts
 
 
@@ -1011,8 +1019,11 @@ def audit_sample(settings: Settings, n: int) -> list[tuple[Candidate, bool]]:
     return random.Random(settings.eval_seed).sample(judged, min(n, len(judged)))
 
 
-def audit_row(candidate: Candidate, verdict: bool, human: bool) -> dict[str, Any]:
-    """One audit.jsonl row: the question, the judge's verdict and the human's."""
+def audit_row(candidate: Candidate, verdict: bool, human: bool, judge_model: str) -> dict[str, Any]:
+    """One audit.jsonl row: the question, the human's answer and (for the record) the judge's.
+
+    The summary compares the human with the CURRENT judge, not this saved verdict.
+    """
     return {
         "query_id": candidate.question.query_id,
         "query": candidate.question.query,
@@ -1020,6 +1031,8 @@ def audit_row(candidate: Candidate, verdict: bool, human: bool) -> dict[str, Any
         "split": candidate.question.split,
         "passage_id": candidate.passage.passage_id,
         "judge": verdict,
+        "judge_prompt_version": judge.JUDGE_PROMPT_VERSION,
+        "judge_model": judge_model,
         "human": human,
     }
 
@@ -1058,28 +1071,21 @@ def append_audit_row(path: Path, row: dict[str, Any]) -> None:
 
 
 def audit_summary(
-    rows: Iterable[dict[str, Any]], path: Path, query_ids: Collection[str] | None = None
+    rows: Iterable[dict[str, Any]], path: Path, current: dict[str, bool]
 ) -> dict[str, Any]:
-    """Agreement with the judge and human accept rate over rows (latest row per query_id).
+    """Agreement of saved human answers with the CURRENT judge, and the human accept rate.
 
-    With `query_ids`, only rows for those questions (the current sample) count.
+    `current` maps the current sample's query_ids to the current judge's verdicts; only rows for
+    those ids count (latest row per query_id). A human answer belongs to its question (query_id
+    hashes the text), so it is reused on resume even if the judge has changed since.
     """
-    latest = {r["query_id"]: r for r in rows if query_ids is None or r["query_id"] in query_ids}
+    latest = {r["query_id"]: r for r in rows if r["query_id"] in current}
     kept = list(latest.values())
     n = len(kept)
+    agree = sum(current[r["query_id"]] == r["human"] for r in kept)
     return {
         "items": n,
-        "agreement": round(sum(r["judge"] == r["human"] for r in kept) / n, 4) if n else None,
+        "agreement": round(agree / n, 4) if n else None,
         "human_accept_rate": round(sum(bool(r["human"]) for r in kept) / n, 4) if n else None,
         "path": str(path),
     }
-
-
-def write_audit(
-    settings: Settings, results: Sequence[tuple[Candidate, bool, bool]]
-) -> dict[str, Any]:
-    """Save (candidate, judge verdict, human verdict) rows; return the agreement rate."""
-    rows = [audit_row(c, verdict, human) for c, verdict, human in results]
-    path = audit_path(settings)
-    _write_jsonl(path, rows)
-    return audit_summary(rows, path)

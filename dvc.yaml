@@ -47,9 +47,11 @@ stages:
   # Part 3: evaluation dataset. Settings (seed, split ratios, models, thresholds) live in config.py.
   # Order of a full build:
   #   1. `uv run dvc repro index eval_qasper` (QASPER ids -> ingest -> chunk -> index; questions)
-  #   2. export the LLM requests, answer them on Colab, `paperpilot eval import-responses ...`
-  #   3. after EACH Colab import: `uv run dvc add data/eval/llm_cache`, then
-  #      `uv run dvc repro eval_synth` (and eval_label, eval_retrieval downstream)
+  #   2. generator answers: cached, or export the synth requests, answer them with the Colab
+  #      notebook, `paperpilot eval import-responses ...`
+  #   3. judge: runs locally with Ollama: `uv run paperpilot eval synth --live`
+  #   4. `uv run dvc add data/eval/llm_cache`, then `uv run dvc repro`
+  #      (eval_synth, and eval_label, eval_retrieval downstream)
   qasper_download:
     cmd: uv run paperpilot eval qasper-download
     deps:

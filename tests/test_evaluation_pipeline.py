@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from paperpilot.cli import app
 from paperpilot.config import Settings
-from paperpilot.evaluation import pipeline
+from paperpilot.evaluation import judge, pipeline
 from paperpilot.evaluation.passages import Passage
 from paperpilot.evaluation.schema import EvalQuery, Question
 from paperpilot.evaluation.splits import assign_split
@@ -749,11 +749,42 @@ def test_audit_summary_from_rows_uses_latest_row_of_the_sample(tmp_path: Path) -
         {"query_id": "b", "judge": False, "human": False},
         {"query_id": "old", "judge": True, "human": False},  # not in the current sample
     ]
-    stats = pipeline.audit_summary(rows, tmp_path / "audit.jsonl", {"a", "b"})
+    stats = pipeline.audit_summary(rows, tmp_path / "audit.jsonl", {"a": True, "b": False})
     assert stats["items"] == 2
     assert stats["agreement"] == 1.0
     assert stats["human_accept_rate"] == 0.5
-    assert pipeline.audit_summary([], tmp_path)["agreement"] is None
+    assert pipeline.audit_summary([], tmp_path, {"a": True})["agreement"] is None
+
+
+def test_audit_summary_compares_with_the_current_judge(tmp_path: Path) -> None:
+    # saved under an older judge that said yes; the current judge says no
+    rows = [{"query_id": "a", "judge": True, "human": False}]
+    stats = pipeline.audit_summary(rows, tmp_path / "audit.jsonl", {"a": False})
+    assert stats["agreement"] == 1.0
+    stats = pipeline.audit_summary(rows, tmp_path / "audit.jsonl", {"a": True})
+    assert stats["agreement"] == 0.0
+
+
+def test_judge_parse_errors_are_warned(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    class Garbled:
+        def complete(self, req: Any) -> str:
+            return "not json"
+
+    stats: Counter[str] = Counter()
+    with caplog.at_level("WARNING"):
+        verdicts = pipeline.judge_candidates(settings, [audit_candidate(1)], stats, Garbled())
+    assert verdicts == {"synth:1": None}
+    assert stats["judge_parse_errors"] == 1
+    assert "1 judge replies are unparseable" in caplog.text
+
+
+def test_audit_row_records_the_judge(settings: Settings) -> None:
+    row = pipeline.audit_row(audit_candidate(1), True, False, settings.judge_model)
+    assert row["judge"] is True
+    assert row["judge_model"] == settings.judge_model
+    assert row["judge_prompt_version"] == judge.JUDGE_PROMPT_VERSION
 
 
 def test_read_audit_rows_ignores_truncated_last_line(
@@ -766,7 +797,7 @@ def test_read_audit_rows_ignores_truncated_last_line(
         assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == ["a"]
     assert "unreadable" in caplog.text
     # appending after a truncated line starts a fresh line, so the new row is readable
-    pipeline.append_audit_row(path, pipeline.audit_row(audit_candidate(3), True, False))
+    pipeline.append_audit_row(path, pipeline.audit_row(audit_candidate(3), True, False, "m"))
     assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == ["a", "synth:3"]
     assert pipeline.read_audit_rows(tmp_path / "missing.jsonl") == []
 
@@ -790,7 +821,7 @@ def test_audit_cli_saves_each_answer_and_resumes(
     assert result.exit_code == 0, result.output
     assert "Resuming: 1/3 already answered" in result.output
     assert "Question 0?" not in result.output
-    assert result.output.count("Answerable from this passage") == 2
+    assert result.output.count("Clear without the passage") == 2
     assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == [
         "synth:0",
         "synth:1",
@@ -803,4 +834,10 @@ def test_audit_cli_saves_each_answer_and_resumes(
     assert result.exit_code == 0, result.output
     assert "Resuming" not in result.output
     assert "Agreement with the judge: 0.3333 on 3 questions (you accepted 0.0)" in result.output
+    assert len(pipeline.read_audit_rows(path)) == 3
+
+    # --restart with nothing to audit keeps the saved answers
+    monkeypatch.setattr(pipeline, "audit_sample", lambda _settings, _n: [])
+    result = CliRunner().invoke(app, ["eval", "audit", "--restart"])
+    assert result.exit_code == 1, result.output
     assert len(pipeline.read_audit_rows(path)) == 3

@@ -297,12 +297,26 @@ Generation needs ~9,000 calls to a 14B model, which a laptop cannot do in reason
 free tier would rate-limit. So: `eval synth-export` writes the requests not yet cached to a file,
 the Colab notebook answers them with **vLLM** batching on a free T4 GPU, and `eval import-responses`
 loads the answers into a JSONL cache. Each request has a stable key: `sha256(kind, model,
-prompt version, passage id + text hash)`. Change the prompt version or the model and the key changes,
-so old answers are never silently reused; change a passage and only that passage is asked again.
+prompt version, item id)`. For the generator the item id is the passage id + a hash of the passage
+text; for the judge it is the query_id + a hash of the question text (`<query_id>:<hash>:standalone`).
+Change the prompt version or the model and the key changes, so old answers are never silently
+reused; change a passage (or a question) and only that one is asked again.
+The judge itself is not run on Colab any more: it is small enough to run locally with Ollama
+(`eval synth --live` calls it for the questions not yet judged). `metrics/eval_import_judge.json`
+is left over from the judge-v1 Colab import; the judge-v4 answers came from live calls.
 `eval synth` reads **only** the cache (it fails if more than 0.5% of answers are missing), so
 `dvc repro` is deterministic and needs no GPU or API key. The cache directory is a DVC *dependency*
 of `eval_synth` (tracked with `dvc add data/eval/llm_cache`): LLM answers are treated as input
 data, not as something the pipeline regenerates.
+
+**Rebuild / rerun the judge.** After changing the judge prompt version (or on a new machine
+without the cache):
+```bash
+ollama pull llama3.1:8b
+uv run paperpilot eval synth --live   # calls the judge for every uncached val/test question
+uv run dvc add data/eval/llm_cache    # the new answers are pipeline input: version them
+uv run dvc repro                      # eval_synth, eval_label, eval_retrieval from the cache
+```
 
 ### The test set is a model's input too
 The index holds *every* paper's chunks, including val and test papers, because that is what a
@@ -542,8 +556,11 @@ read the committed data and caches and write nothing.
    that this rule would still accept. That is the 20% the audit found.
 
 7. **Audit the judge yourself.** Run `uv run paperpilot eval audit --n 20`. It shows the passage and
-   the question and asks "Answerable from this passage AND clear without it?"; your answers are saved
-   in `data/eval/audit.jsonl` (rerun to resume; `--restart` deletes them). Compute precision of
+   the question and asks judge-v4's question: "Clear without the passage: would a researcher who sees
+   only this question know what it is asking about?" (the passage is shown only for context). Your
+   answers are saved in `data/eval/audit.jsonl` (rerun to resume; `--restart` deletes them). The
+   agreement it prints compares your saved answers with the *current* judge, so after a judge
+   change you keep your answers and get a fresh agreement number. Compute precision of
    the judge's accepted questions from your labels, and Cohen's kappa
    (`sklearn.metrics.cohen_kappa_score`) between your labels and the judge's verdicts. For any
    question you share with Claude's audit labels (`playground/*_labels.jsonl`, matched on

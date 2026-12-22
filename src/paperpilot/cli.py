@@ -115,10 +115,11 @@ app.add_typer(eval_app, name="eval")
 
 SPLIT_HELP = "train, val or test."
 MODELS_HELP = (
-    "The default models (settings.qa_model / judge_model) are hosted_vllm/... strings for the "
-    "Colab notebook; live calls to them also need HOSTED_VLLM_API_BASE (a running vLLM server). "
-    "For pilots, override them with PAPERPILOT_QA_MODEL / PAPERPILOT_JUDGE_MODEL "
-    "(e.g. ollama/qwen2.5:7b, ollama/llama3.1:8b); the model is part of the cache key."
+    "The generator default (settings.qa_model) is a hosted_vllm/... string for the Colab "
+    "notebook; live calls to it also need HOSTED_VLLM_API_BASE (a running vLLM server). The "
+    "judge default (settings.judge_model) runs locally with Ollama: `ollama pull llama3.1:8b`, "
+    "then `paperpilot eval synth --live`. Override them with PAPERPILOT_QA_MODEL / "
+    "PAPERPILOT_JUDGE_MODEL (e.g. ollama/qwen2.5:7b); the model is part of the cache key."
 )
 TUNING_HELP = (
     "Pilot tuning: set thresholds with PAPERPILOT_* env vars (e.g. PAPERPILOT_SYNTH_MAX_OVERLAP, "
@@ -342,14 +343,14 @@ def eval_audit(
 
     settings = get_settings()
     path = pipeline.audit_path(settings)
-    if restart:
-        path.unlink(missing_ok=True)
     items = pipeline.audit_sample(settings, n)
     if not items:
         typer.echo("No judged val/test questions yet: run the judge first.")
         raise typer.Exit(1)
-    sample_ids = {c.question.query_id for c, _ in items}
-    answered = {r["query_id"] for r in pipeline.read_audit_rows(path)} & sample_ids
+    if restart:
+        path.unlink(missing_ok=True)
+    current = {c.question.query_id: verdict for c, verdict in items}
+    answered = {r["query_id"] for r in pipeline.read_audit_rows(path)} & current.keys()
     if answered:
         typer.echo(f"Resuming: {len(answered)}/{len(items)} already answered")
     for i, (candidate, verdict) in enumerate(items, start=1):
@@ -359,16 +360,21 @@ def eval_audit(
         typer.echo(f"\n--- {i}/{len(items)}  {p.title}  § {p.section}\n{p.text}\n")
         typer.echo(f"Q: {candidate.question.query}")
         try:
-            human = typer.confirm("Answerable from this passage AND clear without it?")
+            human = typer.confirm(
+                "Clear without the passage: would a researcher who sees only this question "
+                "know what it is asking about?"
+            )
         except (typer.Abort, KeyboardInterrupt):
             typer.echo(
                 f"\nStopped: {len(answered)}/{len(items)} answers saved to {path}. "
                 "Rerun `paperpilot eval audit` to continue."
             )
             raise typer.Exit(130) from None
-        pipeline.append_audit_row(path, pipeline.audit_row(candidate, verdict, human))
+        pipeline.append_audit_row(
+            path, pipeline.audit_row(candidate, verdict, human, settings.judge_model)
+        )
         answered.add(candidate.question.query_id)
-    stats = pipeline.audit_summary(pipeline.read_audit_rows(path), path, sample_ids)
+    stats = pipeline.audit_summary(pipeline.read_audit_rows(path), path, current)
     typer.echo(
         f"Agreement with the judge: {stats['agreement']} on {stats['items']} questions "
         f"(you accepted {stats['human_accept_rate']}); saved to {stats['path']}"

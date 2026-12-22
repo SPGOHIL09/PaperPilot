@@ -53,9 +53,10 @@ class Settings(BaseSettings):
 
     # Evaluation (Part 3)
     qasper_splits: list[str] = ["test", "dev"]
-    # LiteLLM model strings. Defaults are the Colab vLLM models that answer the exported batches
-    # (notebooks/colab_generate.ipynb); for local pilots override them, e.g.
-    # PAPERPILOT_QA_MODEL=ollama/qwen2.5:7b PAPERPILOT_JUDGE_MODEL=ollama/llama3.1:8b.
+    # LiteLLM model strings. The generator default is a hosted_vllm string answered by the Colab
+    # notebook (notebooks/colab_generate.ipynb); the judge default runs locally with Ollama
+    # (`ollama pull llama3.1:8b`, then `paperpilot eval synth --live`). For local pilots of the
+    # generator override it, e.g. PAPERPILOT_QA_MODEL=ollama/qwen2.5:7b.
     qa_model: str = "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ"  # question generator
     # Judge: another model family than qa_model (Llama 3.1 8B, 4-bit), run locally with Ollama
     # (judge-v1 ran on Colab as hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4).
