@@ -7,36 +7,40 @@ stages:
       hash: md5
       md5: dafa6f54fca3406914dcfc0d199daf35
       size: 1625
+    - path: data/external/qasper/paper_ids.txt
+      hash: md5
+      md5: bf2f3199ac78f65ad9ec2404ff30d361
+      size: 7667
     - path: src/paperpilot/ingest
       hash: md5
-      md5: 0170c33ccb56a75b8586eaee2be39b7b.dir
-      size: 22319
+      md5: 104dbee9be689a88d0de9c579adfedb5.dir
+      size: 28189
       nfiles: 8
     outs:
     - path: data/processed/papers.jsonl
       hash: md5
-      md5: f664ba77516cf356ff09e28d3773374e
-      size: 161546125
+      md5: 750eaf2a4512372fc204cf921a9c47f7
+      size: 182475824
     - path: data/raw
       hash: md5
-      md5: 87ad015e210762a27b6274369d1ae640.dir
-      size: 255542611
-      nfiles: 2044
+      md5: 71e92a799176ff6d801149fd2fce9502.dir
+      size: 274378016
+      nfiles: 2746
     - path: metrics/ingest.json
       hash: md5
-      md5: f52300553c1ec2a4970359fadc17c9e9
-      size: 307
+      md5: 00396cda26fe56f4dad6630b523a59ab
+      size: 546
   chunk:
     cmd: uv run --extra ml paperpilot chunk
     deps:
     - path: data/processed/papers.jsonl
       hash: md5
-      md5: f664ba77516cf356ff09e28d3773374e
-      size: 161546125
+      md5: 750eaf2a4512372fc204cf921a9c47f7
+      size: 182475824
     - path: src/paperpilot/config.py
       hash: md5
-      md5: 291f5e7df7ae4b5c499aba29002a42d4
-      size: 3317
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
     - path: src/paperpilot/indexing/chunker.py
       hash: md5
       md5: 19c901d31202e4ca99264fd42f2f6c6f
@@ -48,27 +52,27 @@ stages:
     outs:
     - path: data/processed/chunks.jsonl
       hash: md5
-      md5: c6c1a53c826874a569808430832f8f38
-      size: 215825489
+      md5: 18024afd54c8f3e9762392ef284b61ec
+      size: 242252426
     - path: metrics/chunk.json
       hash: md5
-      md5: dbba314709de22a7a92109f615cf521f
-      size: 296
+      md5: 52c536ab35feee13c5424c2ff0658587
+      size: 295
   index:
     cmd: uv run --extra ml paperpilot index
     deps:
     - path: data/processed/chunks.jsonl
       hash: md5
-      md5: c6c1a53c826874a569808430832f8f38
-      size: 215825489
+      md5: 18024afd54c8f3e9762392ef284b61ec
+      size: 242252426
     - path: src/paperpilot/config.py
       hash: md5
-      md5: 291f5e7df7ae4b5c499aba29002a42d4
-      size: 3317
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
     - path: src/paperpilot/indexing/bm25.py
       hash: md5
-      md5: 7528e7a9a84635013d135e47355ee364
-      size: 2021
+      md5: 719d5879520e01387619e01b918e724f
+      size: 2582
     - path: src/paperpilot/indexing/embed.py
       hash: md5
       md5: c414643a6619eab0acf4fd7998695895
@@ -80,10 +84,262 @@ stages:
     outs:
     - path: data/index
       hash: md5
-      md5: 48b2f33294cb7f07fd713395672a978a.dir
-      size: 1181511714
+      md5: eddc8e107c0e6f15c26f038830bb11e4.dir
+      size: 1318245236
       nfiles: 9
     - path: metrics/index.json
       hash: md5
-      md5: 0151505872eb05f9eff60cb4d3acdb75
-      size: 203
+      md5: a6022a19d47480999e32f2af40dc1687
+      size: 290
+  qasper_download:
+    cmd: uv run paperpilot eval qasper-download
+    deps:
+    - path: src/paperpilot/config.py
+      hash: md5
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
+    - path: src/paperpilot/evaluation/qasper.py
+      hash: md5
+      md5: 37ba99c995f654277bbd1a798541d37f
+      size: 6170
+    outs:
+    - path: data/external/qasper
+      hash: md5
+      md5: c8be54bed62c903760189eca95bd7d32.dir
+      size: 61454697
+      nfiles: 4
+    - path: metrics/qasper_download.json
+      hash: md5
+      md5: 10ba7bae5b59ec1798f43ea3958ea87c
+      size: 172
+  eval_qasper:
+    cmd: uv run paperpilot eval qasper
+    deps:
+    - path: data/external/qasper
+      hash: md5
+      md5: c8be54bed62c903760189eca95bd7d32.dir
+      size: 61454697
+      nfiles: 4
+    - path: data/processed/papers.jsonl
+      hash: md5
+      md5: 750eaf2a4512372fc204cf921a9c47f7
+      size: 182475824
+    - path: src/paperpilot/config.py
+      hash: md5
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
+    - path: src/paperpilot/evaluation/pipeline.py
+      hash: md5
+      md5: dcf1284dc1b512d2504e41dc158d2d36
+      size: 45563
+    - path: src/paperpilot/evaluation/qasper.py
+      hash: md5
+      md5: 37ba99c995f654277bbd1a798541d37f
+      size: 6170
+    - path: src/paperpilot/evaluation/schema.py
+      hash: md5
+      md5: cad464ed9d5bcfe1574bc7c64e2d0759
+      size: 1030
+    outs:
+    - path: data/eval/qasper_questions.jsonl
+      hash: md5
+      md5: f87ff653ec7c9eb078aba911968c0d58
+      size: 2717338
+    - path: metrics/eval_qasper.json
+      hash: md5
+      md5: 02436f73467232ad37ecd605f1b59811
+      size: 746
+  eval_synth:
+    cmd: uv run paperpilot eval synth
+    deps:
+    - path: data/eval/llm_cache
+      hash: md5
+      md5: b4b0c25f24b87378c00bf0eea6a96afe.dir
+      size: 4622016
+      nfiles: 2
+    - path: data/external/qasper/paper_ids.txt
+      hash: md5
+      md5: bf2f3199ac78f65ad9ec2404ff30d361
+      size: 7667
+    - path: data/processed/papers.jsonl
+      hash: md5
+      md5: 750eaf2a4512372fc204cf921a9c47f7
+      size: 182475824
+    - path: src/paperpilot/config.py
+      hash: md5
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
+    - path: src/paperpilot/evaluation/align.py
+      hash: md5
+      md5: 5f7f27d22fdf7b0e0ecd33db8237545a
+      size: 5001
+    - path: src/paperpilot/evaluation/filters.py
+      hash: md5
+      md5: 5cca817797cd9459bfc2c052c3b6230d
+      size: 5008
+    - path: src/paperpilot/evaluation/judge.py
+      hash: md5
+      md5: aec9e51bafea3b23703715ba12d85b48
+      size: 4555
+    - path: src/paperpilot/evaluation/llm.py
+      hash: md5
+      md5: e650b1c50d14e14fd1a829d22bd08cca
+      size: 7498
+    - path: src/paperpilot/evaluation/passages.py
+      hash: md5
+      md5: 2ca9cdca8cfaa3b9fa14b1e5ae2ccaba
+      size: 6976
+    - path: src/paperpilot/evaluation/pipeline.py
+      hash: md5
+      md5: dcf1284dc1b512d2504e41dc158d2d36
+      size: 45563
+    - path: src/paperpilot/evaluation/schema.py
+      hash: md5
+      md5: cad464ed9d5bcfe1574bc7c64e2d0759
+      size: 1030
+    - path: src/paperpilot/evaluation/splits.py
+      hash: md5
+      md5: 2ae11926e12fe87c115368ccf42a7def
+      size: 1916
+    - path: src/paperpilot/evaluation/synth.py
+      hash: md5
+      md5: bdcf977df38847bc9215be5f49f0de4e
+      size: 5625
+    - path: src/paperpilot/indexing/bm25.py
+      hash: md5
+      md5: 719d5879520e01387619e01b918e724f
+      size: 2582
+    outs:
+    - path: data/eval/synth_questions.jsonl
+      hash: md5
+      md5: 8dde1518be1b635784e15f965c045310
+      size: 1241375
+    - path: metrics/eval_synth.json
+      hash: md5
+      md5: baf19004080118b0d842513cee5ab5de
+      size: 1374
+  eval_label:
+    cmd: uv run paperpilot eval label
+    deps:
+    - path: data/eval/qasper_questions.jsonl
+      hash: md5
+      md5: f87ff653ec7c9eb078aba911968c0d58
+      size: 2717338
+    - path: data/eval/synth_questions.jsonl
+      hash: md5
+      md5: 8dde1518be1b635784e15f965c045310
+      size: 1241375
+    - path: data/processed/chunks.jsonl
+      hash: md5
+      md5: 18024afd54c8f3e9762392ef284b61ec
+      size: 242252426
+    - path: src/paperpilot/config.py
+      hash: md5
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
+    - path: src/paperpilot/evaluation/align.py
+      hash: md5
+      md5: 5f7f27d22fdf7b0e0ecd33db8237545a
+      size: 5001
+    - path: src/paperpilot/evaluation/filters.py
+      hash: md5
+      md5: 5cca817797cd9459bfc2c052c3b6230d
+      size: 5008
+    - path: src/paperpilot/evaluation/pipeline.py
+      hash: md5
+      md5: dcf1284dc1b512d2504e41dc158d2d36
+      size: 45563
+    - path: src/paperpilot/evaluation/schema.py
+      hash: md5
+      md5: cad464ed9d5bcfe1574bc7c64e2d0759
+      size: 1030
+    - path: src/paperpilot/evaluation/splits.py
+      hash: md5
+      md5: 2ae11926e12fe87c115368ccf42a7def
+      size: 1916
+    - path: src/paperpilot/indexing/bm25.py
+      hash: md5
+      md5: 719d5879520e01387619e01b918e724f
+      size: 2582
+    outs:
+    - path: data/eval/test.jsonl
+      hash: md5
+      md5: 416e010140c92218ea6879952fa9428f
+      size: 1787839
+    - path: data/eval/train.jsonl
+      hash: md5
+      md5: 8bfcae7a1ea6bd5d97b8947a052f911c
+      size: 860703
+    - path: data/eval/val.jsonl
+      hash: md5
+      md5: ef4d573949c253b5bf70cd1d9f644370
+      size: 1043587
+    - path: metrics/eval_dataset.json
+      hash: md5
+      md5: 9a5c8444b8918a93dbda16a2d3e200d8
+      size: 2560
+  eval_retrieval:
+    cmd: uv run --extra ml paperpilot eval retrieval --split val --mode all
+    deps:
+    - path: data/eval/val.jsonl
+      hash: md5
+      md5: ef4d573949c253b5bf70cd1d9f644370
+      size: 1043587
+    - path: data/index
+      hash: md5
+      md5: eddc8e107c0e6f15c26f038830bb11e4.dir
+      size: 1318245236
+      nfiles: 9
+    - path: data/processed/chunks.jsonl
+      hash: md5
+      md5: 18024afd54c8f3e9762392ef284b61ec
+      size: 242252426
+    - path: metrics/eval_dataset.json
+      hash: md5
+      md5: 9a5c8444b8918a93dbda16a2d3e200d8
+      size: 2560
+    - path: metrics/index.json
+      hash: md5
+      md5: a6022a19d47480999e32f2af40dc1687
+      size: 290
+    - path: src/paperpilot/config.py
+      hash: md5
+      md5: 9437710fec89e9b67544ba0ccdce74e8
+      size: 5610
+    - path: src/paperpilot/evaluation/align.py
+      hash: md5
+      md5: 5f7f27d22fdf7b0e0ecd33db8237545a
+      size: 5001
+    - path: src/paperpilot/evaluation/metrics.py
+      hash: md5
+      md5: 656b80a86495ed59aa23b5fd03870931
+      size: 5995
+    - path: src/paperpilot/evaluation/pipeline.py
+      hash: md5
+      md5: dcf1284dc1b512d2504e41dc158d2d36
+      size: 45563
+    - path: src/paperpilot/indexing/bm25.py
+      hash: md5
+      md5: 719d5879520e01387619e01b918e724f
+      size: 2582
+    - path: src/paperpilot/indexing/embed.py
+      hash: md5
+      md5: c414643a6619eab0acf4fd7998695895
+      size: 2439
+    - path: src/paperpilot/indexing/pipeline.py
+      hash: md5
+      md5: 4f3a21168f4ff0646e2ce52d9a5cc461
+      size: 6221
+    - path: src/paperpilot/indexing/search.py
+      hash: md5
+      md5: 1df3d51173ff20eb3686a65990085345
+      size: 3155
+    - path: src/paperpilot/indexing/store.py
+      hash: md5
+      md5: 4beb635cb8c8cd2cd523b5558aeb1bec
+      size: 2663
+    outs:
+    - path: metrics/eval_retrieval.json
+      hash: md5
+      md5: 85221d0db615eadf279d021482e2724f
+      size: 5145

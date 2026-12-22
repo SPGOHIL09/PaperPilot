@@ -13,7 +13,9 @@ Portfolio project: every part should end in something measurable and demo-able.
 - All config goes through `paperpilot.config.Settings` (env prefix `PAPERPILOT_`). No hard-coded paths or keys.
 - Each part exposes its entry point as a Typer sub-command in `cli.py` (e.g. `paperpilot ingest`).
 - Use `utils.device.resolve_device()`; code must run on both Colab (CUDA) and Mac (MPS).
-- LLM calls go through LiteLLM using `settings.llm_model` (default: free Groq tier; Ollama for local).
+- LLM calls go through LiteLLM using `settings.llm_model` (default: free Groq tier; Ollama for local;
+  key `settings.llm_api_key`). Part 3 uses `settings.qa_model` for question generation (key
+  `settings.llm_api_key`) and `settings.judge_model` for judging (key `settings.judge_api_key`).
 - Log every experiment (params, metrics, artifacts) to MLflow.
 - `make check` (ruff, mypy, pytest) must pass before a PR. Unit tests must not need network or GPU.
 - Data-producing steps are DVC stages in `dvc.yaml` (`uv run dvc repro`); their stats go to
@@ -38,15 +40,15 @@ Delegate work to the subagent that fits instead of doing it in the main conversa
 | Part docs + `concepts.md` + "Go deeper" | docs-writer | Sonnet, high |
 | Technical accuracy of the docs vs the code | docs-checker | Opus, medium |
 | Reviewing a finished change / a part before its PR | reviewer | Opus, high |
-| Designing a new part; hard bugs Opus could not fix | architect | Fable, high |
-| Eval failure analysis; training experiment design | ml-analyst | Fable, high |
+| Designing a new part; hard bugs implementer could not fix | architect | Opus, xhigh |
+| Eval failure analysis; training experiment design | ml-analyst | Opus, xhigh |
 
 Rules:
 - Search with code-searcher before reading many files yourself.
 - Typical flow for a part: architect (plan) → implementer / quick-editor → test-runner → docs-writer → docs-checker → reviewer → PR.
 - quick-editor hands back ("Needs implementer") when a task needs design or new logic; pass it on, don't retry it on Haiku.
-- If a subagent fails a task once, move it up one level (Haiku → Sonnet → Opus → Fable). Don't retry the same model three times.
-- Fable agents are the most expensive: architect once per part and as the last escalation; ml-analyst after an eval or training run.
+- If a subagent fails a task once, move it up one level (Haiku → Sonnet → Opus → architect on Opus xhigh). Don't retry the same model three times.
+- architect and ml-analyst (Opus xhigh) are the most expensive: architect once per part and as the last escalation; ml-analyst after an eval or training run.
 - Use reviewer for larger changes or after a failed fix, not for every small edit.
 
 ## Data contracts between parts
@@ -62,5 +64,9 @@ Rules:
   embeds chunks (e.g. Part 5 training) must use `Chunk.embedding_text()`.
 - Model libraries (PyTorch, sentence-transformers) are the optional `ml` extra
   (`uv sync --extra ml`); CI and unit tests run without them.
-- Part 3 writes `data/eval/{train,val,test}.jsonl`: `{query, positive_chunk_ids, answer?, source}`,
-  split by paper_id (no paper appears in more than one split).
+- Part 3 writes `data/eval/{train,val,test}.jsonl`:
+  `{query_id, query, positive_chunk_ids, answer, source, paper_id, evidence}` (schema:
+  `paperpilot.evaluation.schema.EvalQuery`; `source` is `qasper` or `synthetic`; `answer` may be
+  null), split by paper_id (no paper appears in more than one split). Labels are stored as
+  evidence text and re-mapped to chunk ids by the `eval_label` stage, so re-chunking only means
+  rerunning it.

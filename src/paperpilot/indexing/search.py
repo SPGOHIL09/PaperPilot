@@ -70,6 +70,10 @@ class Retriever:
         known |= get_chunks(self._qdrant, self._collection, missing)
         return [Hit(known[cid], score) for cid, score in top]
 
+    def get_chunks(self, chunk_ids: list[str]) -> dict[str, Chunk]:
+        """The indexed chunks with these ids; ids not in the index are left out."""
+        return get_chunks(self._qdrant, self._collection, chunk_ids)
+
     def _dense(self, query: str, limit: int) -> list[tuple[Chunk, float]]:
         vector = self._encoder.encode_query(query)
         return search_vectors(self._qdrant, self._collection, vector, limit)

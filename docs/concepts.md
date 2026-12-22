@@ -15,7 +15,7 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 7 | [Keyword search (BM25) and hybrid search](#7-keyword-search-bm25-and-hybrid-search) | Part 2 ✅ |
 | 8 | [Reranking](#8-reranking) | Parts 4, 6 |
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 |
-| 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) | Parts 3–4 |
+| 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage) | Part 3 ✅ (retrieval), Part 4 (answers) |
 | 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) | Part 5 |
 | 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) | Parts 0, 1, 4, 7–10 |
 
@@ -234,6 +234,10 @@ Common tricks, used in Part 2: **overlap** between neighbouring chunks so a sent
 boundary appears in both; **structure-aware** splitting on the section boundaries Part 1 kept;
 and **prefixing the paper title and section heading** to each chunk so "it" has context.
 
+*Consequence for evaluation (Part 3 ✅):* chunk ids are positions, so a new chunker renumbers
+them. Part 3 therefore stores each question's evidence as *text* and maps it to chunk ids in one
+rerunnable stage ([03-eval-dataset.md](parts/03-eval-dataset.md)).
+
 #### Go deeper
 - **Read:** Pinecone, [Chunking strategies for LLM applications](https://www.pinecone.io/learn/chunking-strategies/);
   the "contextual chunk" idea in Anthropic's [Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval)
@@ -313,6 +317,13 @@ score with a BM25 score, which are on different scales.
 In PaperPilot: each retriever passes its top 50 to `rrf()` in
 [search.py](../src/paperpilot/indexing/search.py), and `paperpilot search --mode dense|bm25|hybrid`
 lets you compare the three.
+
+*Measured in Part 3 ✅* (val split, Recall@5, [details](parts/03-eval-dataset.md#results)): on
+human-written QASPER questions dense 0.514, hybrid 0.472, BM25 0.384; on LLM-written synthetic
+questions BM25 0.800, hybrid 0.762, dense 0.616. The order flips because synthetic questions
+share words with their passages. So "hybrid is the safe default" holds on single examples but has
+not (yet) beaten dense alone on the human benchmark: weighting the lists or reranking is the next
+thing to test.
 
 #### Go deeper
 - **Read:** the [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) (Cormack et
@@ -403,60 +414,269 @@ through Ollama, with no code changes.
 
 ## 10. Evaluation: how you know it works
 
-*Dataset built in Part 3, baseline measured in Part 4.*
+*Dataset and retrieval metrics built in Part 3 ✅ (deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md)).
+The full RAG baseline and answer metrics come in Part 4.*
 
-Without numbers, "it seems better" means nothing. RAG is evaluated in two layers.
+Without numbers, "it seems better" means nothing. RAG is evaluated in two layers: **retrieval**
+(did the right chunk come back?) and **answers** (is what the LLM wrote correct and grounded?).
+Part 3 builds the first layer. It breaks down into five ideas, each with its own section:
 
-### Retrieval metrics
-You need **test questions with known relevant chunks** (the "positives"). For each question, look
-at the ranked list the retriever returned. Example: the relevant chunk is `c42`, and the
-retriever returned `[c7, c42, c3, c9, c1]`.
-
-- **Recall@5**: did a relevant chunk appear in the top 5? Yes → 1.0. Averaged over all
-  questions. *"How often does the LLM get to see the answer?"*
-- **MRR@10** (Mean Reciprocal Rank): 1 / rank of the first relevant chunk. Here 1/2 = 0.5.
-  Rewards putting it *first*, not just somewhere.
-- **nDCG@10**: like MRR but handles several relevant chunks, giving each less credit the lower
-  it appears (credit shrinks with `1/log2(rank+1)`), normalised so 1.0 is a perfect ranking.
-
-### Answer metrics
-- **Correctness**: does the answer match a reference answer?
-- **Faithfulness**: is every claim supported by the retrieved chunks (no hallucination)?
-
-These are judged by an **LLM-as-judge**: another LLM call with a strict rubric. Cheaper than
-human grading, but its scores are checked against a small hand-labelled sample.
-
-### Where the questions come from
-- **QASPER**: a public benchmark of questions written by NLP researchers about NLP papers, with
-  the evidence paragraphs marked. Human-quality, but limited in size.
-- **Synthetic questions**: an LLM reads a chunk and writes a question it answers. That chunk is
-  automatically the positive. Cheap and plentiful, so it's what we train on in Part 5.
-
-### Splitting by paper (avoiding leakage)
-Train / val / test are split **by paper**, so no paper appears in two splits. If the same paper
-were in train and test, the fine-tuned model could memorise that paper's vocabulary and the test
-score would be inflated: that's **data leakage**. The test set must look like truly new papers.
+| Section | The question it answers |
+|---|---|
+| [10.1 Building an evaluation set](#101-building-a-retrieval-evaluation-set) | Where do questions with known answers come from? |
+| [10.2 Retrieval metrics](#102-retrieval-metrics-hit-rate-mrr-and-ndcg) | How do you turn a ranked list into a number? |
+| [10.3 Confidence intervals](#103-confidence-intervals-the-bootstrap-grouped-by-paper) | Is a difference of 4 points real or noise? |
+| [10.4 LLM-generated test data and LLM-as-judge](#104-llm-generated-test-data-and-llm-as-judge) | Can an LLM write the test, and who checks the LLM? |
+| [10.5 Data leakage](#105-data-leakage-split-by-document) | How do you stop the model from seeing the test? |
 
 #### Go deeper
 - **Read:** Hamel Husain, [Your AI product needs evals](https://hamel.dev/blog/posts/evals/)
-  (why evaluation drives everything); the [QASPER paper](https://arxiv.org/abs/2105.03011) and
-  [dataset](https://huggingface.co/datasets/allenai/qasper); [RAGAS](https://arxiv.org/abs/2309.15217)
-  (faithfulness and answer metrics for RAG); [Judging LLM-as-a-Judge](https://arxiv.org/abs/2306.05685)
-  (when LLM judges agree with humans, and their biases).
-- **Book:** *Introduction to Information Retrieval*, ch. 8 (evaluation, including MRR and nDCG);
-  *AI Engineering*, ch. 3–4 (evaluating LLM systems, LLM-as-judge).
+  (why evaluation drives everything). Each subsection below has its own reading list.
+- **Book:** *AI Engineering*, ch. 3-4 (evaluation methodology; evaluating AI systems).
+- **Try it:** before reading on, write down how *you* would decide whether a new embedding model
+  is better than bge-small for this project. What data would you need? How many questions? How
+  would you know the difference isn't luck? Compare your answer with 10.1-10.3.
+
+### 10.1 Building a retrieval evaluation set
+
+*Built in Part 3 ✅. Deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md).*
+
+An **evaluation set** for retrieval is a list of questions, each with its **positives**: the
+chunk(s) that contain the answer. Everything else is a negative. Then any retriever can be scored
+the same way, and any change (new chunk size, new model, fine-tuning) becomes a number.
+
+Two sources, because each is wrong in a different way:
+
+| | QASPER (human) | Synthetic (an LLM) |
+|---|---|---|
+| Who writes the question | NLP researchers who read only a paper's **title and abstract** | An LLM that reads the passage |
+| Who marks the evidence | Other annotators who read the full text | The LLM quotes a sentence |
+| Realistic? | Yes, like a user who hasn't read the paper | Less: the wording follows the passage |
+| Quantity | ~5,000 questions, NLP papers only | As many as you can generate, any paper |
+| In PaperPilot | val 868 + test 1,284 questions (the headline) | train 1,637, val 185, test 231 |
+
+Two practical lessons from Part 3:
+- **Store labels as evidence text, not chunk ids.** PaperPilot's chunk ids are positions
+  (`paper#0024`), so changing the chunker renumbers them. The evidence text survives, and one cheap
+  stage (`eval_label`) maps it to the current chunks, by comparing word 5-grams after removing
+  citation markers and LaTeX (a chunk is positive when it holds ≥60% of the evidence's 5-grams).
+- **Sources can be biased against each other.** Synthetic questions copy their passage's wording,
+  which favours keyword search. Measured on the val split (Recall@5): BM25 0.800 and dense 0.616
+  on synthetic, but BM25 0.384 and dense 0.514 on QASPER. The retrievers swap places. So each source
+  is reported separately, and the human one is the headline.
+
+#### Go deeper
+- **Read:** the [QASPER paper](https://arxiv.org/abs/2105.03011) and
+  [dataset card](https://huggingface.co/datasets/allenai/qasper) (CC BY 4.0; read how the questions
+  were written); [BEIR](https://arxiv.org/abs/2104.08663) (a benchmark of 18 retrieval datasets,
+  showing how much a retriever's ranking depends on the dataset). Hugging Face cookbook,
+  [Synthetic QA generation with LLM-based quality critique](https://huggingface.co/learn/cookbook/en/rag_evaluation)
+  (generate questions from chunks, then critique them).
+- **Book:** *Introduction to Information Retrieval*, ch. 8 (test collections and relevance
+  judgments); *Designing Machine Learning Systems*, ch. 4 (labels and training data).
+- **Try it:** read the first 10 QASPER and 10 synthetic questions of `data/eval/val.jsonl`
+  (`uv run paperpilot eval show --split val --n 10` prints QASPER ones; filter `source` in Python
+  for synthetic). For each, guess whether BM25 or embeddings finds it, and note whether the question
+  makes sense without its paper. QASPER's raw data is in `data/external/qasper/qasper-dev-v0.3.json`
+  (the Hugging Face dataset viewer is currently unavailable for this dataset).
+
+### 10.2 Retrieval metrics: hit rate, MRR and nDCG
+
+*Built in Part 3 ✅ ([metrics.py](../src/paperpilot/evaluation/metrics.py)). Deep dive:
+[03-eval-dataset.md](parts/03-eval-dataset.md).*
+
+Each metric scores **one question**: the ranked list the retriever returned and the set of
+positives. Then you average over questions. Example: the retriever returned
+`[c7, c42, c3, c9, c1]`.
+
+- **Hit rate / Recall@k**: 1 if a positive is in the top k, else 0. With positives `{c42}` and
+  k = 5: 1.0. *"How often does the LLM get to see the answer?"* Strictly, **recall@k** is the
+  *fraction* of the positives in the top k (positives `{c42, c99}`: 0.5), and "any positive in the
+  top k" is the **hit rate**. They are equal when there is one positive. PaperPilot headlines the
+  hit rate and calls it Recall@5; the fraction is logged as `recall_frac@5`. On QASPER (1.65
+  positives per question on average), dense scores 0.514 and 0.410.
+- **MRR@10** (Mean Reciprocal Rank): `1 / rank` of the *first* positive in the top 10, 0 if it
+  isn't there, averaged over questions. Here 1/2 = 0.5. Rewards putting an answer *first*.
+- **nDCG@10** (normalized Discounted Cumulative Gain): each positive found earns credit
+  `1 / log2(rank + 1)` (rank 1: 1.0, rank 2: 0.63, rank 4: 0.43, rank 10: 0.29: *discounted* by
+  rank). Add them up (DCG), then divide by the best possible total for that question (the
+  *ideal* DCG: all positives at ranks 1, 2, ...), so 1.0 means a perfect ranking and questions with
+  few and many positives are comparable. With `{c42}`: 0.631. With `{c42, c9}` (found at ranks 2
+  and 4): `(0.631 + 0.431) / (1 + 0.631)` = 0.651.
+
+Which to read? Hit rate says whether the answer *reached* the LLM; MRR and nDCG say how *high* it
+was ranked (matters for rerankers and for LLMs that read the first chunks most carefully). PaperPilot
+baseline on QASPER (val): dense Recall@5 0.514, MRR@10 0.325, nDCG@10 0.372.
+
+#### Go deeper
+- **Read:** Pinecone, [Evaluation measures in information retrieval](https://www.pinecone.io/learn/offline-evaluation/)
+  (Recall@K, MRR, MAP, NDCG with worked examples); Wikipedia,
+  [Discounted cumulative gain](https://en.wikipedia.org/wiki/Discounted_cumulative_gain).
+- **Book:** *Introduction to Information Retrieval*, ch. 8 (section 8.4, evaluation of ranked
+  retrieval results).
 - **Try it:**
   1. Implement `recall_at_k`, `mrr_at_k` and `ndcg_at_k(retrieved, positives, k)` in
      `playground/metrics.py`. Check them against these answers:
      - retrieved `[c7, c42, c3, c9, c1]`, positives `{c42}` → Recall@5 = 1.0, MRR = 0.5,
        nDCG@10 ≈ 0.631
      - same list, positives `{c42, c9}` → Recall@5 = 1.0, MRR = 0.5, nDCG@10 ≈ 0.651
+     - same list, positives `{c42, c99}` → hit 1.0 but fraction found 0.5, nDCG@10 ≈ 0.387
+  2. Compare yours with the project's `hit_at_k`, `recall_at_k`, `mrr_at_k` and `ndcg_at_k` from
+     `paperpilot.evaluation.metrics`. Where do you differ (empty positives? duplicates in the
+     ranked list? `k` larger than the list)?
+  3. Construct two rankings with the same Recall@5 but different MRR, and two with the same MRR
+     but different nDCG. What does that tell you about when each metric matters?
 
-     In Part 3 we'll compare yours with the project's implementation.
-  2. Open the QASPER dataset viewer on Hugging Face and read 5 questions with their evidence.
-     For each, ask: would a keyword search find it? An embedding search? Both?
-  3. Leakage thought experiment: if you split *chunks* randomly instead of *papers*, what would a
-     model that memorised paper titles score on the test set, and why is that misleading?
+### 10.3 Confidence intervals: the bootstrap, grouped by paper
+
+*Built in Part 3 ✅. Deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md).*
+
+A score from a finite test set is an *estimate*. Hybrid search got Recall@5 0.472 on QASPER and
+dense 0.514: is dense really better, or did it get lucky with these 868 questions? A **confidence
+interval** gives the range of plausible true values.
+
+The **bootstrap** gets one without formulas: pretend the test set is the whole world, draw a new
+test set of the same size *with replacement* (some items twice, some not at all), recompute the
+metric, and repeat 1,000 times. The middle 95% of the 1,000 results (2.5th to 97.5th percentile)
+is the interval. PaperPilot's is `bootstrap_ci` in `metrics.py`.
+
+The catch is **what you resample**. Questions about the same paper aren't independent: they share
+vocabulary, text quality and difficulty. If 3 of a paper's questions fail because its text parsed
+badly, that is one piece of evidence, not three. So the bootstrap resamples **whole papers** (a
+"cluster" or "grouped" bootstrap). On the QASPER val split, treating the 868 questions as
+independent would give about ±0.033 around 0.514; resampling the 273 papers gives
+[0.474, 0.549], about ±0.038. The naive interval is too confident.
+
+To compare two systems, score both on the *same* questions and bootstrap the per-question
+*difference* (`paired_bootstrap_diff`): the difficulty shared by both systems cancels out, so
+smaller real gains become visible. If the interval of the difference excludes 0, the systems differ.
+(Today's tables compare separate intervals, which is cautious: overlapping intervals do not prove
+two systems are equal.) For a proportion measured on very few items, like the 44 judge-accepted
+questions of the blind holdout (35 good, 0.795, Wilson interval 0.65-0.89), the interval is wide however you compute it:
+the lesson is sample size.
+
+#### Go deeper
+- **Read:** Anthropic, [A statistical approach to model evaluations](https://www.anthropic.com/research/statistical-approach-to-model-evals)
+  (clustered standard errors and paired differences, for LLM evals specifically); Wikipedia,
+  [Bootstrapping (statistics)](https://en.wikipedia.org/wiki/Bootstrapping_(statistics));
+  Berg-Kirkpatrick et al., [An empirical investigation of statistical significance in NLP](https://aclanthology.org/D12-1091/);
+  Wikipedia, [Binomial proportion confidence interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval).
+- **Book:** *AI Engineering*, ch. 3 (evaluation methodology, including why results are noisy).
+- **Try it:** simulate 100 papers × 5 questions where each paper has its own chance of success
+  (`rng.beta(0.6, 0.6, size=100)`), and compare
+  `bootstrap_ci(values, papers)` with `bootstrap_ci(values, list(range(len(values))))` from
+  `paperpilot.evaluation.metrics`. Which interval is wider? Then make all papers equally hard
+  (`beta(50, 50)`): what happens to the gap, and why? (Script in
+  [03-eval-dataset.md](parts/03-eval-dataset.md#try-it), exercise 3.)
+
+### 10.4 LLM-generated test data and LLM-as-judge
+
+*Built in Part 3 ✅. Deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md).*
+
+Writing thousands of test questions by hand is slow, so an LLM can do it: give it a passage, ask
+for a question the passage answers. The passage is then the positive, automatically. This is how
+PaperPilot gets its **training** set (Part 5) and part of its test sets. The risks are specific:
+
+- **Copying.** The LLM sees the passage and reuses its words, which flatters keyword search. The
+  prompt said "don't copy 3-word phrases"; the median question still shared 77% of its content
+  words with the passage. Prompt rules are requests, not guarantees: PaperPilot enforces a limit
+  in code (overlap ≤ 0.7), which dropped 4,370 of 6,921 questions.
+- **Pointing at the passage.** "What does the concrete artifact contain?" only makes sense next to
+  the passage. A searcher never has that, so no retriever can answer it, and the question only adds
+  noise. Detected with a regex for "this paper" / "the authors" and an LLM judge.
+- **Made-up quotes.** The LLM must quote its evidence sentence; code checks the quote really is in
+  the passage.
+
+An **LLM-as-judge** is an LLM call that grades something: here "is this question clear without the
+passage?". It is cheap and consistent but can be wrong, so you must **measure the judge**, like any
+model, against human (or trusted) labels. Part 3's story:
+1. The first judge accepted 516 of 519 questions. An audit of 50 found only ~80% were good: it
+   was far too lenient on questions that refer to unnamed things.
+2. Tuning the prompt on those 50 made it look excellent (95%), but a **fresh** set gave 81% (the final v4 judge reaches 0.84 on it): the
+   prompt had been fitted to the examples. *Tune on one set, measure on another.*
+3. The final judge makes the small model do one easy thing, extract the name and kind of the
+   question, and lets **code** decide. A bigger model (Gemma 3 12B) did not do better (0.78 vs
+   0.84 on a ~50-question fresh set, within noise), which suggested the task design mattered more
+   than model size.
+4. A blind 50-question sample, used once: 79.5% (interval 0.65-0.89) of kept questions were good
+   vs 74% with no judge. Useful but modest.
+
+Also: use a *different* model family as judge than as generator (LLMs favour their own style),
+report the precision and a confidence interval rather than "it works", and say who the labeller
+was: our audit labels came from a second LLM, not a human (`paperpilot eval audit` is the
+human version).
+
+#### Go deeper
+- **Read:** Hamel Husain, [Using LLM-as-a-judge for evaluation](https://hamel.dev/blog/posts/llm-judge/)
+  (build a judge and validate it against human labels); [Judging LLM-as-a-Judge](https://arxiv.org/abs/2306.05685)
+  (agreement with humans, and position, verbosity and self-enhancement biases); Eugene Yan,
+  [Evaluating the effectiveness of LLM-evaluators](https://eugeneyan.com/writing/llm-evaluators/);
+  [InPars](https://arxiv.org/abs/2202.05144) and [Promptagator](https://arxiv.org/abs/2209.11755)
+  (LLM-written queries used to train retrievers); [RAGAS](https://arxiv.org/abs/2309.15217)
+  (metrics for RAG that use an LLM as judge).
+- **Book:** *AI Engineering*, ch. 3 (AI as a judge: how it works and its limitations);
+  *Introduction to Information Retrieval*, ch. 8 (section 8.5, agreement between relevance judges,
+  the kappa statistic).
+- **Try it:** run `uv run paperpilot eval audit --n 20` and label 20 judged synthetic questions
+  yourself. Compute the judge's precision on your labels and
+  [Cohen's kappa](https://scikit-learn.org/stable/modules/generated/sklearn.metrics.cohen_kappa_score.html)
+  between you and the judge. Then run the judge's parser on made-up replies (exercise 6 in
+  [03-eval-dataset.md](parts/03-eval-dataset.md#try-it)) and find a bad question it still accepts.
+
+### 10.5 Data leakage: split by document
+
+*Built in Part 3 ✅. Deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md).*
+
+**Data leakage** is information from the test set reaching the model during training, so the test
+score overstates how it will do on new data. The classic case is a duplicated row; the sneaky case
+is *related* rows. Questions about the same paper share vocabulary, entities and evidence. If some
+are in train and others in test, a fine-tuned retriever can score well by recognising that paper,
+not by learning to retrieve. So PaperPilot splits **by paper** (`splits.py`):
+
+```
+split = bucket(sha256("13:" + paper_id))     # train 70% / val 15% / test 15%
+```
+
+- No paper appears in two splits; `eval label` calls `check_disjoint` and the metrics record
+  `papers_in_two_splits: 0`.
+- Hashing the id (not shuffling) means a paper's split never changes when papers are added.
+- QASPER's own dev/test papers become val/test, get no synthetic questions, and QASPER train
+  papers are left out entirely, so train is purely synthetic and the headline test is purely human.
+- The index contains *all* chunks, even those of test papers. That's fine and realistic: leakage is
+  about what the model **trains** on (only `train.jsonl`), not what it can search.
+- Tuning counts too: thresholds and prompts are tuned on val; test is for final numbers. Same
+  with the judge: tuned on one set, measured on another.
+
+#### Go deeper
+- **Read:** scikit-learn, [Common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html)
+  (data leakage); scikit-learn, [cross-validation iterators for grouped data](https://scikit-learn.org/stable/modules/cross_validation.html)
+  (the same idea as `GroupKFold`); Kapoor and Narayanan,
+  [Leakage and the reproducibility crisis in ML-based science](https://arxiv.org/abs/2207.07048).
+- **Book:** *Designing Machine Learning Systems*, ch. 5 (the data leakage section).
+- **Try it:** the thought experiment first: if you split *questions* randomly instead of papers,
+  what would a model that memorised paper titles score on the test set? Then measure it: the
+  script in [03-eval-dataset.md](parts/03-eval-dataset.md#try-it) (exercise 4) counts the papers
+  that land on both sides of a random question split of `val.jsonl`.
+
+### 10.6 Answer metrics
+
+*Part 4.*
+
+Retrieval metrics don't say whether the final answer is right. Two answer-level checks:
+- **Correctness**: does the answer match a reference answer?
+- **Faithfulness**: is every claim supported by the retrieved chunks (no hallucination)?
+
+These are judged by an LLM-as-judge (10.4): cheaper than human grading, but only as good as its
+measured agreement with a hand-labelled sample. Part 3 stores a reference `answer` with every
+question, but they need care before Part 4 uses them: QASPER's extractive answers still contain
+citation placeholders (e.g. `BIBREF19; BIBREF20`), and a synthetic answer is just the generator's
+answer to its own question.
+
+#### Go deeper
+- **Read:** [RAGAS](https://arxiv.org/abs/2309.15217) (faithfulness and answer metrics for RAG).
+- **Book:** *AI Engineering*, ch. 3-4.
+- **Try it:** before Part 4, take 5 QASPER questions and write the answer you'd expect from the
+  evidence. Which would a judge find easy to grade, and which would be ambiguous?
 
 ## 11. Fine-tuning the retriever
 
@@ -485,6 +705,13 @@ question3  [  0.1    0.5     0.7  ]  → should pick chunk3
 **Hard negatives** make it harder and more useful: chunks that *look* relevant but aren't (e.g.
 another PEFT paper's chunk for a LoRA question). They teach fine distinctions that random
 negatives can't.
+
+### The data already exists (Part 3 ✅)
+Part 3 produced `data/eval/train.jsonl`: 1,637 synthetic questions (about 1,750 question-positive pairs) from 981
+papers that appear in no val or test question ([03-eval-dataset.md](parts/03-eval-dataset.md)).
+The baseline to beat is dense Recall@5 0.514 on QASPER val. Known caveat: synthetic questions
+share more words with their chunks than human ones, so a model trained on them may learn
+word-matching; that's why the headline is measured on QASPER.
 
 ### Why this should work, and how we prove it
 The general model has never been taught that "rank-r update" and "LoRA" belong together.
@@ -525,8 +752,8 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Reproducible environment | **uv** + `uv.lock` | 0 ✅ | Pins every dependency version |
 | Consistent config | **pydantic-settings** | 0 ✅ | One `Settings` class, overridable by `PAPERPILOT_*` env vars |
 | Code quality gate | **ruff, mypy, pytest, GitHub Actions** | 0 ✅ | Every push is linted, type-checked and tested |
-| Reproducible data | **DVC** | 1 ✅ | Versions data next to the code; reruns only changed stages |
-| Experiment tracking | **MLflow** | 4–5 | Records params, metrics and artifacts of every run, to compare them |
+| Reproducible data | **DVC** | 1, 3 ✅ | Versions data next to the code; reruns only changed stages. Part 3 also tracks the cache of LLM answers, so a rebuild needs no GPU or API |
+| Experiment tracking | **MLflow** | 3 ✅, 4–5 | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline) |
 | Model registry | **MLflow registry** | 5, 8 | Versions models; marks which one is "production" |
 | Evaluation gate | **CI + eval set** | 8 | A new model is promoted only if its metrics beat the current one |
 | Serving | **FastAPI + Docker Compose** | 7 | HTTP `/query` API, packaged with Qdrant so it runs anywhere |

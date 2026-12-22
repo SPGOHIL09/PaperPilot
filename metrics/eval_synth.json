@@ -1,0 +1,53 @@
+{
+  "qa_model": "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ",
+  "judge_model": "ollama_chat/llama3.1:8b",
+  "prompt_versions": {
+    "synth": "synth-v1",
+    "judge": "judge-v4"
+  },
+  "papers": 1997,
+  "qasper_papers_excluded": 694,
+  "passages": 9026,
+  "requests": 9026,
+  "cache_hits": 9026,
+  "cache_misses": 0,
+  "live_calls": 0,
+  "generated": 6921,
+  "skipped": 2099,
+  "parse_errors": 6,
+  "rejected": {
+    "evidence_too_short": 43,
+    "evidence_not_in_passage": 27,
+    "deictic": 308,
+    "length": 8,
+    "overlap": 4370,
+    "duplicate": 3
+  },
+  "passed_filters": 2162,
+  "judge": {
+    "requests": 519,
+    "cache_hits": 519,
+    "missing": 0,
+    "live_calls": 0,
+    "accepted": 416,
+    "rejected": 103,
+    "parse_errors": 0
+  },
+  "kept": {
+    "train": 1643,
+    "val": 185,
+    "test": 231,
+    "total": 2059
+  },
+  "max_overlap": 0.7,
+  "overlap_p50": 0.769,
+  "overlap_p50_kept": 0.625,
+  "overlap_note": "overlap with the source passage. Tune synth_max_overlap against eval_dataset.json splits.<split>.overlap_p50.qasper: the overlap of the question with its positive chunks, measured the same way for both sources.",
+  "missing_rate": 0.0,
+  "max_missing_rate": 0.005,
+  "missing_problems": [],
+  "over_missing_limit": false,
+  "blocked": false,
+  "questions_path": "data/eval/synth_questions.jsonl",
+  "metrics_path": "metrics/eval_synth.json"
+}

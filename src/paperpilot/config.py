@@ -51,6 +51,33 @@ class Settings(BaseSettings):
     llm_model: str = "groq/llama-3.3-70b-versatile"
     llm_api_key: SecretStr | None = None
 
+    # Evaluation (Part 3)
+    qasper_splits: list[str] = ["test", "dev"]
+    # LiteLLM model strings. The generator default is a hosted_vllm string answered by the Colab
+    # notebook (notebooks/colab_generate.ipynb); the judge default runs locally with Ollama
+    # (`ollama pull llama3.1:8b`, then `paperpilot eval synth --live`). For local pilots of the
+    # generator override it, e.g. PAPERPILOT_QA_MODEL=ollama/qwen2.5:7b.
+    qa_model: str = "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ"  # question generator
+    # Judge: another model family than qa_model (Llama 3.1 8B, 4-bit), run locally with Ollama
+    # (judge-v1 ran on Colab as hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4).
+    judge_model: str = "ollama_chat/llama3.1:8b"
+    # Key of the judge's provider for `--live` runs (the generator uses llm_api_key). None: no key.
+    judge_api_key: SecretStr | None = None
+    llm_rpm: int = 30  # requests per minute for the LiteLLM client
+    eval_seed: int = 13
+    eval_split_ratios: tuple[float, float, float] = (0.7, 0.15, 0.15)  # train, val, test
+    synth_passages_per_paper: dict[str, int] = {"train": 5, "val": 3, "test": 4}
+    # Tune against QASPER: metrics/eval_dataset.json splits.<split>.overlap_p50.qasper (overlap of
+    # the question with its positive chunks), not eval_synth.json's overlap with the passage.
+    synth_max_overlap: float = 0.7
+    synth_min_evidence_words: int = 6  # shorter synthetic evidence is too vague to map to chunks
+    # `eval synth` (cache only) fails when more than this share of the LLM requests (generator +
+    # judge) has no usable answer (not run yet, or errored on Colab); below it, it only warns.
+    synth_max_missing_rate: float = 0.005
+    label_min_coverage: float = 0.6
+    label_fallback_coverage: float = 0.3
+    label_max_chunks_per_evidence: int = 3  # evidence matching more chunks is ambiguous: dropped
+
     # MLOps
     mlflow_tracking_uri: str = "sqlite:///mlflow.db"
     device: str = "auto"  # auto | cuda | mps | cpu
@@ -74,6 +101,19 @@ class Settings(BaseSettings):
     @property
     def bm25_dir(self) -> Path:
         return self.data_dir / "index" / "bm25"
+
+    @property
+    def external_dir(self) -> Path:
+        return self.data_dir / "external"
+
+    @property
+    def eval_dir(self) -> Path:
+        return self.data_dir / "eval"
+
+    @property
+    def qasper_ids_path(self) -> Path:
+        """arXiv ids of the QASPER papers, written by `eval qasper-download`; ingest adds them."""
+        return self.external_dir / "qasper" / "paper_ids.txt"
 
     def submitted_before(self) -> date:
         if self.arxiv_submitted_before:

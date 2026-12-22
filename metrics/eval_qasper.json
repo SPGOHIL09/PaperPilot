@@ -1,0 +1,33 @@
+{
+  "questions_kept": 2196,
+  "splits": {
+    "test": {
+      "qasper_split": "test",
+      "papers_in_qasper": 416,
+      "papers_in_corpus": 414,
+      "papers_not_in_corpus": 2,
+      "questions": 1445,
+      "questions_of_papers_not_in_corpus": 6,
+      "kept": 1305,
+      "dropped": {
+        "figure_table_only": 42,
+        "no_evidence": 19,
+        "unanswerable": 79
+      }
+    },
+    "val": {
+      "qasper_split": "dev",
+      "papers_in_qasper": 281,
+      "papers_in_corpus": 280,
+      "papers_not_in_corpus": 1,
+      "questions": 1002,
+      "questions_of_papers_not_in_corpus": 3,
+      "kept": 891,
+      "dropped": {
+        "figure_table_only": 34,
+        "no_evidence": 18,
+        "unanswerable": 59
+      }
+    }
+  }
+}
