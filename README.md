@@ -32,7 +32,7 @@ flowchart LR
 | 0 | Project setup: uv, config, CLI, lint, tests, CI | ✅ |
 | 1 | [Data ingestion](docs/parts/01-ingest.md): arXiv API, HTML/PDF parsing, DVC | ✅ |
 | 2 | [Chunking & hybrid search](docs/parts/02-chunk-index.md): Qdrant + BM25, RRF | ✅ |
-| 3 | Evaluation dataset: QASPER + synthetic Q&A, split by paper | ⬜ |
+| 3 | [Evaluation dataset](docs/parts/03-eval-dataset.md): QASPER + LLM-written synthetic questions (4,205), split by paper, retrieval metrics with bootstrap CIs, first baseline | ✅ |
 | 4 | Baseline RAG pipeline + metrics in MLflow | ⬜ |
 | 5 | Fine-tune the embedding model | ⬜ |
 | 6 | Fine-tune a reranker *(stretch)* | ⬜ |
@@ -72,3 +72,7 @@ uv run paperpilot search "How are the LoRA matrices initialized?"
 ## Tech stack
 
 Python 3.12 · uv · sentence-transformers · Qdrant · LiteLLM · MLflow · DVC · FastAPI · Docker · GitHub Actions · Prefect · Langfuse
+
+## Data credits
+
+- **QASPER** (Dasigi et al., 2021, [*A Dataset of Information-Seeking Questions and Answers Anchored in Research Papers*](https://arxiv.org/abs/2105.03011), Allen Institute for AI) provides the human-written evaluation questions and evidence. It is licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). PaperPilot's `data/eval/{val,test}.jsonl` contain questions and evidence text derived from it (queries are extended with the paper title; evidence is mapped to our chunks).

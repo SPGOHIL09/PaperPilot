@@ -16,7 +16,7 @@ from paperpilot.evaluation.synth import extract_json_object, text_hash
 # Llama 3.1 8B cannot judge "standalone", and asked for several fields in one reply it
 # contradicts itself. v3: one prompt per decision, the standalone one never sees the passage
 # and only extracts facts (name, kind) that the code turns into a verdict.
-# judge-v4 keeps only the standalone prompt. On a blind 50-question check the answerable call
+# judge-v4 keeps only the standalone prompt. On a fresh 50-question check the answerable call
 # rejected 5 clearly answerable questions and caught no bad ones; it is also redundant with
 # the generator filter `evidence_not_in_passage`. A larger judge (Gemma 3 12B) did worse than
 # Llama 3.1 8B (fresh-set precision 0.78 vs 0.84).
