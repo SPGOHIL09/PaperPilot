@@ -1,9 +1,9 @@
 {
   "qa_model": "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ",
-  "judge_model": "hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4",
+  "judge_model": "ollama_chat/llama3.1:8b",
   "prompt_versions": {
     "synth": "synth-v1",
-    "judge": "judge-v1"
+    "judge": "judge-v4"
   },
   "papers": 1997,
   "qasper_papers_excluded": 694,
@@ -29,15 +29,15 @@
     "cache_hits": 519,
     "missing": 0,
     "live_calls": 0,
-    "accepted": 516,
-    "rejected": 3,
+    "accepted": 416,
+    "rejected": 103,
     "parse_errors": 0
   },
   "kept": {
     "train": 1643,
-    "val": 232,
-    "test": 284,
-    "total": 2159
+    "val": 185,
+    "test": 231,
+    "total": 2059
   },
   "max_overlap": 0.7,
   "overlap_p50": 0.769,

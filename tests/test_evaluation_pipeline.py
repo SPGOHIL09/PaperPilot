@@ -6,6 +6,7 @@ export -> import flow the Colab notebook uses, and retrieval uses a fake retriev
 
 import json
 import random
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -185,17 +186,19 @@ def fill_synth_cache(settings: Settings, paper_ids: dict[str, str]) -> dict[str,
 
 
 def fill_judge_cache(settings: Settings, held_questions: list[str]) -> dict[str, Any]:
-    """Judge: accept the first held-out question, reject the second, leave the third missing."""
+    """Judge: accept the first held-out question, reject the second (not standalone), leave the
+    third missing. Each question has one (standalone) request.
+    """
     exported = pipeline.run_synth_export(settings, "judge")
     path = pipeline.requests_path(settings, "judge")
     reqs = [json.loads(line) for line in path.read_text().splitlines()]
-    verdicts = {held_questions[0]: True, held_questions[1]: False}
+    kinds = {held_questions[0]: "general", held_questions[1]: "detail"}
     rows = []
     for req in reqs:
         user = req["messages"][1]["content"]
-        for question, ok in verdicts.items():
-            if question in user:
-                text = json.dumps({"answerable": True, "standalone": ok})
+        for question, kind in kinds.items():
+            if question in user:  # lowercase pseudo-words: no name, so "detail" is not standalone
+                text = json.dumps({"name": None, "kind": kind})
                 rows.append({"key": req["key"], "text": text})
     responses = settings.eval_dir / "judge_responses.jsonl"
     responses.write_text("".join(json.dumps(r) + "\n" for r in rows))
@@ -230,7 +233,8 @@ def test_end_to_end(
     assert (again["requests"], again["cached"], again["exported"]) == (12, 11, 1)
 
     judged = fill_judge_cache(settings, filled["held_questions"])
-    assert judged["exported"]["exported"] == 3  # the held-out questions that passed the filters
+    # one request per held-out question that passed the filters
+    assert judged["exported"]["exported"] == 3
     assert judged["imported"]["imported"] == 2
 
     s = pipeline.run_synth(settings, allow_partial=True)  # 2 of 15 answers missing
@@ -258,7 +262,7 @@ def test_end_to_end(
         "parse_errors": 0,
     }
     assert s["kept"]["train"] == 1 and s["kept"][held_split] == 1 and s["kept"]["total"] == 2
-    assert s["prompt_versions"] == {"synth": "synth-v1", "judge": "judge-v1"}
+    assert s["prompt_versions"] == {"synth": "synth-v1", "judge": "judge-v4"}
     assert set(json.loads((settings.metrics_dir / "eval_synth.json").read_text())) == set(s)
     synth_qs = pipeline.read_questions(pipeline.synth_questions_path(settings))
     assert [x.query for x in synth_qs if x.split != "train"] == [filled["held_questions"][0]]
@@ -336,6 +340,11 @@ def test_end_to_end(
     assert result.exit_code == 0, result.output
     assert "Agreement with the judge: 0.5 on 2 questions" in result.output
     assert len(pipeline.audit_path(settings).read_text().splitlines()) == 2
+    # rerun with everything answered: no prompts, same summary
+    result = CliRunner().invoke(app, ["eval", "audit", "--n", "5"])
+    assert result.exit_code == 0, result.output
+    assert "Resuming: 2/2 already answered" in result.output
+    assert "Agreement with the judge: 0.5 on 2 questions" in result.output
 
 
 def test_label_fails_if_a_paper_is_in_two_splits(settings: Settings) -> None:
@@ -401,6 +410,21 @@ def test_synth_cli_fails_on_missing_judge_answers(
     result = CliRunner().invoke(app, ["eval", "synth"])
     assert result.exit_code == 1
     assert "Not in the cache: 0 generator answers, 4 judge answers" in result.output
+
+
+def test_judge_requests_one_per_candidate_and_uncached_ones_are_missing(
+    settings: Settings, corpus: dict[str, str]
+) -> None:
+    fill_synth_only(settings)
+    reqs = pipeline._requests(settings, "judge")
+    assert len(reqs) == 4 and len({r.key for r in reqs}) == 4  # 4 candidates x 1
+    assert all("Passage:" not in r.messages[1]["content"] for r in reqs)
+    plan = pipeline.plan_passages(settings, splits=pipeline.JUDGED_SPLITS)
+    candidates, _ = pipeline.build_candidates(settings, plan, Counter())
+    stats: Counter[str] = Counter()
+    verdicts = pipeline.judge_candidates(settings, candidates, stats)
+    assert len(verdicts) == 4 and set(verdicts.values()) == {None}
+    assert stats["judge_cache_misses"] == 4 and stats["judge_cache_hits"] == 0
 
 
 def test_failing_synth_run_keeps_the_dvc_outputs(
@@ -696,3 +720,87 @@ def test_flatten_metrics_skips_non_numbers() -> None:
     stats = {"a": {"recall@5": 1, "b": None, "c": "x", "d": True}, "e": 2.5}
     flat = pipeline.flatten_metrics(stats)
     assert flat == {"a.recall_at_5": 1.0, "e": 2.5}
+
+
+# ---------- hand audit: saved per answer, resumable ----------
+
+
+def audit_candidate(i: int) -> pipeline.Candidate:
+    question = Question(
+        query_id=f"synth:{i}",
+        query=f"Question {i}?",
+        raw_question=f"Question {i}?",
+        answer=None,
+        source="synthetic",
+        paper_id="2401.00001",
+        evidence=["e"],
+        split="val",
+    )
+    passage = Passage(
+        passage_id=f"2401.00001:p{i}", paper_id="2401.00001", title="T", section="S", text="x"
+    )
+    return pipeline.Candidate(question=question, passage=passage, overlap=0.0)
+
+
+def test_audit_summary_from_rows_uses_latest_row_of_the_sample(tmp_path: Path) -> None:
+    rows = [
+        {"query_id": "a", "judge": True, "human": False},
+        {"query_id": "a", "judge": True, "human": True},  # re-answered: latest wins
+        {"query_id": "b", "judge": False, "human": False},
+        {"query_id": "old", "judge": True, "human": False},  # not in the current sample
+    ]
+    stats = pipeline.audit_summary(rows, tmp_path / "audit.jsonl", {"a", "b"})
+    assert stats["items"] == 2
+    assert stats["agreement"] == 1.0
+    assert stats["human_accept_rate"] == 0.5
+    assert pipeline.audit_summary([], tmp_path)["agreement"] is None
+
+
+def test_read_audit_rows_ignores_truncated_last_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "audit.jsonl"
+    good = json.dumps({"query_id": "a", "judge": True, "human": True})
+    path.write_text(good + '\n{"query_id": "b", "ju')
+    with caplog.at_level("WARNING"):
+        assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == ["a"]
+    assert "unreadable" in caplog.text
+    # appending after a truncated line starts a fresh line, so the new row is readable
+    pipeline.append_audit_row(path, pipeline.audit_row(audit_candidate(3), True, False))
+    assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == ["a", "synth:3"]
+    assert pipeline.read_audit_rows(tmp_path / "missing.jsonl") == []
+
+
+def test_audit_cli_saves_each_answer_and_resumes(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    items = [(audit_candidate(i), i % 2 == 0) for i in range(3)]  # judge: yes, no, yes
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+    monkeypatch.setattr(pipeline, "audit_sample", lambda _settings, _n: items)
+    path = pipeline.audit_path(settings)
+
+    # the session ends after one answer (input runs out = Ctrl-C): that answer is on disk
+    result = CliRunner().invoke(app, ["eval", "audit"], input="y\n")
+    assert result.exit_code == 130, result.output
+    assert "1/3 answers saved" in result.output
+    assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == ["synth:0"]
+
+    # rerun: skips the answered item, asks only the other two
+    result = CliRunner().invoke(app, ["eval", "audit"], input="y\ny\n")
+    assert result.exit_code == 0, result.output
+    assert "Resuming: 1/3 already answered" in result.output
+    assert "Question 0?" not in result.output
+    assert result.output.count("Answerable from this passage") == 2
+    assert [r["query_id"] for r in pipeline.read_audit_rows(path)] == [
+        "synth:0",
+        "synth:1",
+        "synth:2",
+    ]
+    assert "Agreement with the judge: 0.6667 on 3 questions (you accepted 1.0)" in result.output
+
+    # --restart deletes the saved answers
+    result = CliRunner().invoke(app, ["eval", "audit", "--restart"], input="n\nn\nn\n")
+    assert result.exit_code == 0, result.output
+    assert "Resuming" not in result.output
+    assert "Agreement with the judge: 0.3333 on 3 questions (you accepted 0.0)" in result.output
+    assert len(pipeline.read_audit_rows(path)) == 3

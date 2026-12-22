@@ -13,6 +13,7 @@ Stages (each a `paperpilot eval ...` command and a DVC stage):
 import json
 import logging
 import math
+import os
 import random
 import statistics
 import warnings
@@ -415,21 +416,23 @@ def judge_candidates(
     stats: Counter[str],
     client: LLMClient | None = None,
 ) -> dict[str, bool | None]:
-    """The judge's verdict per val/test query_id: True/False, or None if missing/unparseable."""
+    """The judge's verdict per val/test query_id: True/False, or None if missing/unparseable.
+
+    One request per candidate (standalone); the judge_* stats count candidates.
+    """
     cache = JsonlCache(cache_dir(settings), judge.KIND)
     verdicts: dict[str, bool | None] = {}
     for c in candidates:
         if c.question.split not in JUDGED_SPLITS:
             continue
-        req = judge.build_judge_request(c.question, c.passage.text, settings.judge_model)
+        req = judge.build_judge_request(c.question, settings.judge_model)
         text = _lookup(cache, req, client, stats, "judge_")
-        verdict = None if text is None else judge.parse_judgement(text)
+        verdict = None if text is None else judge.parse_standalone(text, c.question.query)
         if text is not None:
-            stats[
-                {True: "judge_accepted", False: "judge_rejected", None: "judge_parse_errors"}[
-                    verdict
-                ]
-            ] += 1
+            if verdict is None:
+                stats["judge_parse_errors"] += 1
+            else:
+                stats["judge_accepted" if verdict else "judge_rejected"] += 1
         verdicts[c.question.query_id] = verdict
     return verdicts
 
@@ -439,8 +442,8 @@ def _requests(
 ) -> list[LLMRequest]:
     """The LLM requests of the current plan (cached or not).
 
-    synth: one request per selected passage. judge: one per val/test candidate that passed the
-    filters (so the synth responses must be imported first).
+    synth: one request per selected passage. judge: one (standalone) per val/test candidate that
+    passed the filters (so the synth responses must be imported first).
     """
     if kind == "synth":
         plan = plan_passages(settings, split, limit)
@@ -450,10 +453,7 @@ def _requests(
             raise ValueError("the judge only checks val and test questions")
         plan = plan_passages(settings, split, limit, splits=JUDGED_SPLITS)
         candidates, _ = build_candidates(settings, plan, Counter())
-        return [
-            judge.build_judge_request(c.question, c.passage.text, settings.judge_model)
-            for c in candidates
-        ]
+        return [judge.build_judge_request(c.question, settings.judge_model) for c in candidates]
     raise ValueError(f"kind must be synth or judge, got {kind!r}")
 
 
@@ -596,7 +596,7 @@ def run_synth(
         "parse_errors": stats["parse_errors"],
         "rejected": {r: stats[f"rejected_{r}"] for r in REJECTION_REASONS},
         "passed_filters": len(candidates),
-        "judge": {
+        "judge": {  # counts candidates (one LLM request each)
             "requests": sum(c.question.split in JUDGED_SPLITS for c in candidates),
             "cache_hits": stats["judge_cache_hits"],
             "missing": stats["judge_cache_misses"],  # excluded from val/test until judged
@@ -1011,28 +1011,75 @@ def audit_sample(settings: Settings, n: int) -> list[tuple[Candidate, bool]]:
     return random.Random(settings.eval_seed).sample(judged, min(n, len(judged)))
 
 
+def audit_row(candidate: Candidate, verdict: bool, human: bool) -> dict[str, Any]:
+    """One audit.jsonl row: the question, the judge's verdict and the human's."""
+    return {
+        "query_id": candidate.question.query_id,
+        "query": candidate.question.query,
+        "paper_id": candidate.question.paper_id,
+        "split": candidate.question.split,
+        "passage_id": candidate.passage.passage_id,
+        "judge": verdict,
+        "human": human,
+    }
+
+
+def read_audit_rows(path: Path) -> list[dict[str, Any]]:
+    """Saved rows; unreadable lines (e.g. a truncated last one) are skipped with a warning."""
+    if not path.exists():
+        return []
+    rows = []
+    for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        if not isinstance(row, dict) or "query_id" not in row:
+            log.warning("%s line %d is unreadable; ignoring it", path, lineno)
+            continue
+        rows.append(row)
+    return rows
+
+
+def append_audit_row(path: Path, row: dict[str, Any]) -> None:
+    """Append one row and flush it to disk now, so a crash or Ctrl-C loses no answer."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as f:
+        f.seek(0, 2)
+        if f.tell() > 0:  # start on a fresh line if the last one was truncated
+            f.seek(-1, 2)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((json.dumps(row) + "\n").encode())
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def audit_summary(
+    rows: Iterable[dict[str, Any]], path: Path, query_ids: Collection[str] | None = None
+) -> dict[str, Any]:
+    """Agreement with the judge and human accept rate over rows (latest row per query_id).
+
+    With `query_ids`, only rows for those questions (the current sample) count.
+    """
+    latest = {r["query_id"]: r for r in rows if query_ids is None or r["query_id"] in query_ids}
+    kept = list(latest.values())
+    n = len(kept)
+    return {
+        "items": n,
+        "agreement": round(sum(r["judge"] == r["human"] for r in kept) / n, 4) if n else None,
+        "human_accept_rate": round(sum(bool(r["human"]) for r in kept) / n, 4) if n else None,
+        "path": str(path),
+    }
+
+
 def write_audit(
     settings: Settings, results: Sequence[tuple[Candidate, bool, bool]]
 ) -> dict[str, Any]:
     """Save (candidate, judge verdict, human verdict) rows; return the agreement rate."""
-    rows = [
-        {
-            "query_id": c.question.query_id,
-            "query": c.question.query,
-            "paper_id": c.question.paper_id,
-            "split": c.question.split,
-            "passage_id": c.passage.passage_id,
-            "judge": verdict,
-            "human": human,
-        }
-        for c, verdict, human in results
-    ]
+    rows = [audit_row(c, verdict, human) for c, verdict, human in results]
     path = audit_path(settings)
     _write_jsonl(path, rows)
-    n = len(rows)
-    return {
-        "items": n,
-        "agreement": round(sum(r["judge"] == r["human"] for r in rows) / n, 4) if n else None,
-        "human_accept_rate": round(sum(bool(r["human"]) for r in rows) / n, 4) if n else None,
-        "path": str(path),
-    }
+    return audit_summary(rows, path)

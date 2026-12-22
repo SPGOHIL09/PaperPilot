@@ -19,7 +19,7 @@ def test_eval_settings() -> None:
     assert s.eval_dir == Path("data/eval")
     assert sum(s.eval_split_ratios) == pytest.approx(1.0)
     assert s.qa_model == "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ"
-    assert s.judge_model == "hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4"
+    assert s.judge_model == "ollama_chat/llama3.1:8b"
     assert s.qasper_ids_path == Path("data/external/qasper/paper_ids.txt")
     moved = Settings(_env_file=None, data_dir=Path("/tmp/elsewhere"))
     assert moved.qasper_ids_path == Path("/tmp/elsewhere/external/qasper/paper_ids.txt")

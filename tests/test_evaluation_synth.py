@@ -5,7 +5,7 @@ from pathlib import Path
 from paperpilot.evaluation.judge import (
     JUDGE_PROMPT_VERSION,
     build_judge_request,
-    parse_judgement,
+    parse_standalone,
 )
 from paperpilot.evaluation.llm import request_key
 from paperpilot.evaluation.synth import (
@@ -59,10 +59,11 @@ def test_cut_off_replies_with_complete_json_still_parse() -> None:
     assert parse_response(json.dumps(GOOD) + "\n\nExplanation: the passage says tha") == GOOD
     assert parse_response("```json\n" + json.dumps(GOOD) + "\n``") == GOOD  # unclosed fence
     assert parse_response('{"question": "Which weights", "answer": "Pre') is None
-    judged = '{"answerable": true, "standalone": true}\nReason: the question names LoRA and th'
-    assert parse_judgement(judged) is True
-    assert parse_judgement('```json\n{"answerable": true, "standalone": false}\n') is False
-    assert parse_judgement('{"answerable": true, "stand') is None
+    q = "What rank does LoRA use for the update matrices?"
+    judged = '{"name": "LoRA", "kind": "detail"}\nReason: the question names th'
+    assert parse_standalone(judged, q) is True
+    assert parse_standalone('```json\n{"name": null, "kind": "detail"}\n', q) is False
+    assert parse_standalone('{"name": "LoRA", "ki', q) is None
 
 
 def test_latex_with_invalid_escapes_is_repaired() -> None:
@@ -115,8 +116,6 @@ def test_build_request_contains_passage_and_rules() -> None:
 def test_keys_change_with_the_passage_text() -> None:
     p, edited = FakePassage(), FakePassage(text="We freeze the weights and train adapters.")
     assert build_request(p, "m").key != build_request(edited, "m").key  # same passage_id
-    q = make_question(p, GOOD, "val")
-    assert build_judge_request(q, p.text, "m").key != build_judge_request(q, edited.text, "m").key
 
 
 def test_make_question_fields() -> None:
@@ -132,17 +131,38 @@ def test_make_question_fields() -> None:
     assert make_question(p, GOOD, "train").query_id == q.query_id  # deterministic
 
 
-def test_judge_request_and_parsing() -> None:
+def test_judge_request() -> None:
     q = make_question(FakePassage(), GOOD, "val")
-    req = build_judge_request(q, "passage body", "ollama/llama3.1:8b")
-    item = f"{q.query_id}:{text_hash('passage body')}"
-    assert req.key == request_key("judge", "ollama/llama3.1:8b", JUDGE_PROMPT_VERSION, item)
-    assert q.query in req.messages[1]["content"] and "passage body" in req.messages[1]["content"]
-    assert parse_judgement('{"answerable": true, "standalone": true}') is True
-    assert parse_judgement('```json\n{"answerable": true, "standalone": false}\n```') is False
-    assert parse_judgement('<think>hmm</think>{"answerable": false, "standalone": true}') is False
-    assert parse_judgement('{"answerable": "yes", "standalone": true}') is None
-    assert parse_judgement("no idea") is None
+    model = "ollama/llama3.1:8b"
+    req = build_judge_request(q, model)
+    item = f"{q.query_id}:{text_hash(q.query)}:standalone"
+    assert req.key == request_key("judge", model, JUDGE_PROMPT_VERSION, item)
+    assert req.messages[1]["content"] == f"Question: {q.query}"  # no passage
+    assert req.temperature == 0.0 and req.max_tokens == 256 and req.model == model
+
+
+def standalone(query: str, name: str | None, kind: str) -> bool | None:
+    return parse_standalone(json.dumps({"name": name, "kind": kind}), query)
+
+
+def test_parse_standalone() -> None:
+    named = "What PSNR score does AVIO reach on the removal task?"
+    assert standalone(named, "AVIO", "detail") is True
+    assert standalone("How does Llama 3 handle long prompts in pretraining?", "llama 3", "detail")
+    pseudo = "How many arms are used in the bandit experiments for the main results?"
+    assert standalone(pseudo, "bandit experiments", "detail") is False  # no capital or digit
+    lower = "How do free releases grow with the privacy budget in differential privacy learning?"
+    # capitals only in the reply, not in the question: not a name
+    assert standalone(lower, "Differential Privacy Learning", "detail") is False
+    assert standalone(named, "SQuAD", "detail") is False  # name not in the question
+    general = "Why do retrieval-augmented models hallucinate less on long-tail facts?"
+    assert standalone(general, None, "general") is True
+    assert standalone(general, None, "detail") is False
+    deictic = "What learning rate do the authors use for AVIO training?"
+    assert standalone(deictic, "AVIO", "detail") is False
+    assert standalone(named, "AVIO", "specific") is None  # invalid kind
+    assert parse_standalone('{"name": "AVIO"}', named) is None
+    assert parse_standalone("no idea", named) is None
 
 
 def test_colab_notebook_is_valid_nbformat4() -> None:

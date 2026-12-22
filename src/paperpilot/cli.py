@@ -328,23 +328,47 @@ def eval_show(
 
 
 @eval_app.command("audit")
-def eval_audit(n: Annotated[int, typer.Option("--n", help="Questions to check.")] = 50) -> None:
-    """Hand-check random judged val/test synthetic questions; measure agreement with the judge."""
+def eval_audit(
+    n: Annotated[int, typer.Option("--n", help="Questions to check.")] = 50,
+    restart: Annotated[
+        bool, typer.Option("--restart", help="Delete saved answers and start over.")
+    ] = False,
+) -> None:
+    """Hand-check random judged val/test synthetic questions; measure agreement with the judge.
+
+    Each answer is saved as soon as it is given; rerun to resume where you stopped.
+    """
     from paperpilot.evaluation import pipeline
 
     settings = get_settings()
+    path = pipeline.audit_path(settings)
+    if restart:
+        path.unlink(missing_ok=True)
     items = pipeline.audit_sample(settings, n)
     if not items:
         typer.echo("No judged val/test questions yet: run the judge first.")
         raise typer.Exit(1)
-    results = []
+    sample_ids = {c.question.query_id for c, _ in items}
+    answered = {r["query_id"] for r in pipeline.read_audit_rows(path)} & sample_ids
+    if answered:
+        typer.echo(f"Resuming: {len(answered)}/{len(items)} already answered")
     for i, (candidate, verdict) in enumerate(items, start=1):
+        if candidate.question.query_id in answered:
+            continue
         p = candidate.passage
         typer.echo(f"\n--- {i}/{len(items)}  {p.title}  § {p.section}\n{p.text}\n")
         typer.echo(f"Q: {candidate.question.query}")
-        human = typer.confirm("Answerable from this passage AND clear without it?")
-        results.append((candidate, verdict, human))
-    stats = pipeline.write_audit(settings, results)
+        try:
+            human = typer.confirm("Answerable from this passage AND clear without it?")
+        except (typer.Abort, KeyboardInterrupt):
+            typer.echo(
+                f"\nStopped: {len(answered)}/{len(items)} answers saved to {path}. "
+                "Rerun `paperpilot eval audit` to continue."
+            )
+            raise typer.Exit(130) from None
+        pipeline.append_audit_row(path, pipeline.audit_row(candidate, verdict, human))
+        answered.add(candidate.question.query_id)
+    stats = pipeline.audit_summary(pipeline.read_audit_rows(path), path, sample_ids)
     typer.echo(
         f"Agreement with the judge: {stats['agreement']} on {stats['items']} questions "
         f"(you accepted {stats['human_accept_rate']}); saved to {stats['path']}"

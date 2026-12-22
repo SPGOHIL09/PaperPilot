@@ -1,9 +1,9 @@
 {
-  "queries": 4304,
-  "questions": 4355,
+  "queries": 4205,
+  "questions": 4255,
   "unmapped_rate": {
     "qasper": 0.02,
-    "synthetic": 0.0032
+    "synthetic": 0.0029
   },
   "papers_in_two_splits": 0,
   "chunks_digest": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
@@ -43,16 +43,16 @@
       }
     },
     "val": {
-      "queries": 1100,
-      "papers": 455,
+      "queries": 1053,
+      "papers": 424,
       "by_source": {
         "qasper": 868,
-        "synthetic": 232
+        "synthetic": 185
       },
-      "avg_positives": 1.543,
+      "avg_positives": 1.562,
       "p95_positives": 3,
       "max_positives": 6,
-      "multi_positive_share": 0.3736,
+      "multi_positive_share": 0.3856,
       "unmapped": {
         "qasper": 23,
         "synthetic": 0
@@ -75,19 +75,19 @@
       }
     },
     "test": {
-      "queries": 1567,
-      "papers": 594,
+      "queries": 1515,
+      "papers": 568,
       "by_source": {
         "qasper": 1284,
-        "synthetic": 283
+        "synthetic": 231
       },
-      "avg_positives": 1.775,
+      "avg_positives": 1.8,
       "p95_positives": 4,
       "max_positives": 12,
-      "multi_positive_share": 0.4627,
+      "multi_positive_share": 0.4766,
       "unmapped": {
         "qasper": 21,
-        "synthetic": 1
+        "synthetic": 0
       },
       "partially_mapped": {
         "qasper": 61,
@@ -95,15 +95,15 @@
       },
       "evidence_items_ambiguous": {
         "qasper": 9,
-        "synthetic": 1
+        "synthetic": 0
       },
       "unmapped_rate": {
         "qasper": 0.0161,
-        "synthetic": 0.0035
+        "synthetic": 0.0
       },
       "overlap_p50": {
         "qasper": 0.5,
-        "synthetic": 0.615
+        "synthetic": 0.625
       }
     }
   }

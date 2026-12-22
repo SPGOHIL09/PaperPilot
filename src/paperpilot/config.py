@@ -57,8 +57,9 @@ class Settings(BaseSettings):
     # (notebooks/colab_generate.ipynb); for local pilots override them, e.g.
     # PAPERPILOT_QA_MODEL=ollama/qwen2.5:7b PAPERPILOT_JUDGE_MODEL=ollama/llama3.1:8b.
     qa_model: str = "hosted_vllm/Qwen/Qwen2.5-14B-Instruct-AWQ"  # question generator
-    # Judge: another model family than qa_model; 4-bit build so it fits a free Colab T4.
-    judge_model: str = "hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4"
+    # Judge: another model family than qa_model (Llama 3.1 8B, 4-bit), run locally with Ollama
+    # (judge-v1 ran on Colab as hosted_vllm/hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4).
+    judge_model: str = "ollama_chat/llama3.1:8b"
     # Key of the judge's provider for `--live` runs (the generator uses llm_api_key). None: no key.
     judge_api_key: SecretStr | None = None
     llm_rpm: int = 30  # requests per minute for the LiteLLM client
