@@ -13,8 +13,9 @@ Portfolio project: every part should end in something measurable and demo-able.
 - All config goes through `paperpilot.config.Settings` (env prefix `PAPERPILOT_`). No hard-coded paths or keys.
 - Each part exposes its entry point as a Typer sub-command in `cli.py` (e.g. `paperpilot ingest`).
 - Use `utils.device.resolve_device()`; code must run on both Colab (CUDA) and Mac (MPS).
-- LLM calls go through LiteLLM using `settings.llm_model` (default: free Groq tier; Ollama for local;
-  key `settings.llm_api_key`). Part 3 uses `settings.qa_model` for question generation (key
+- LLM calls go through LiteLLM using `settings.llm_model` (default: local Ollama `ollama_chat/qwen2.5:7b`;
+  a hosted model such as Groq is an override; key `settings.llm_api_key`). The model string is part
+  of the RAG cache key, so changing it misses the cached answers. Part 3 uses `settings.qa_model` for question generation (key
   `settings.llm_api_key`) and `settings.judge_model` for judging (key `settings.judge_api_key`).
 - Log every experiment (params, metrics, artifacts) to MLflow.
 - `make check` (ruff, mypy, pytest) must pass before a PR. Unit tests must not need network or GPU.

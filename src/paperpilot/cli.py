@@ -105,6 +105,72 @@ def search(
         typer.echo(f"   {preview[:300]}{'...' if len(preview) > 300 else ''}")
 
 
+PROMPT_VERSION_HELP = "RAG prompt version (rag-v1, rag-v2). Default: settings.rag_prompt_version."
+
+
+def _check_mode(mode: str | None) -> None:
+    if mode is not None and mode not in ("dense", "bm25", "hybrid"):
+        raise typer.BadParameter("mode must be dense, bm25 or hybrid")
+
+
+def _check_prompt_version(version: str | None) -> None:
+    from paperpilot.rag.prompt import PROMPTS
+
+    if version is not None and version not in PROMPTS:
+        raise typer.BadParameter(f"prompt version must be one of {', '.join(PROMPTS)}")
+
+
+@app.command()
+def ask(
+    query: str,
+    k: Annotated[
+        int | None,
+        typer.Option("-k", min=1, help="Passages given to the LLM. Default: settings."),
+    ] = None,
+    mode: Annotated[
+        str | None, typer.Option(help="dense, bm25 or hybrid. Default: settings.rag_search_mode.")
+    ] = None,
+    show_context: Annotated[
+        bool, typer.Option("--show-context", help="Also print the passages given to the LLM.")
+    ] = False,
+    prompt_version: Annotated[str | None, typer.Option(help=PROMPT_VERSION_HELP)] = None,
+) -> None:
+    """Part 4: answer a question from the papers, citing the passages used as [n].
+
+    Answers are not cached: the cache under data/rag/llm_cache belongs to the eval (DVC)."""
+    from paperpilot.rag import pipeline
+
+    _check_mode(mode)
+    _check_prompt_version(prompt_version)
+    rag = pipeline.load_rag(
+        get_settings(),
+        k=k,
+        mode=mode,  # type: ignore[arg-type]
+        use_cache=False,
+        prompt_version=prompt_version,
+    )
+    chunks = rag.retrieve(query)
+    try:
+        result = rag.answer_from(query, chunks)
+    except ValueError as exc:  # ContextTooLongError, EmptyReplyError
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if show_context:
+        for n, c in enumerate(chunks, start=1):
+            typer.echo(f"\n[{n}] {c.chunk_id}  {c.title}\n    § {c.section}")
+            preview = " ".join(c.text.split())
+            typer.echo(f"    {preview[:300]}{'...' if len(preview) > 300 else ''}")
+        typer.echo("")
+    typer.echo(result.answer)
+    if result.citations:
+        typer.echo("\nSources:")
+        for cit in result.citations:
+            typer.echo(f"  [{cit.n}] {cit.title} § {cit.section}  ({cit.chunk_id})")
+    if result.invalid_citations:
+        cited = ", ".join(f"[{n}]" for n in result.invalid_citations)
+        typer.echo(f"Warning: cited passages that were not given: {cited}", err=True)
+
+
 # ---------- Part 3: evaluation dataset ----------
 
 eval_app = typer.Typer(
@@ -308,6 +374,217 @@ def eval_retrieval(
                 *(cell(m[name]) for name in pipeline.METRICS),
             )
     Console().print(table)
+
+
+@eval_app.command("answers")
+def eval_answers(
+    split: Annotated[str, typer.Option(help=SPLIT_HELP)] = "val",
+    sample: Annotated[
+        int | None,
+        typer.Option(
+            min=1,
+            help="Baseline questions to answer: the first N of the baseline's 200 (a subset of "
+            "it). Default: all 200.",
+        ),
+    ] = None,
+    contexts: Annotated[
+        str, typer.Option(help="Comma-separated: retrieved (top-k search), oracle (gold chunks).")
+    ] = "retrieved,oracle",
+    cache_only: Annotated[
+        bool,
+        typer.Option("--cache-only", help="No LLM calls: answers and verdicts from the caches."),
+    ] = False,
+    subset: Annotated[
+        str,
+        typer.Option(
+            help="Question set: baseline (the DVC sample), tune (other questions of the "
+            "baseline's papers) or confirm (papers not in the baseline)."
+        ),
+    ] = "baseline",
+    k: Annotated[
+        int | None,
+        typer.Option("-k", "--k", min=1, help="Passages given to the LLM. Default: settings."),
+    ] = None,
+    mode: Annotated[
+        str | None, typer.Option(help="dense, bm25 or hybrid. Default: settings.rag_search_mode.")
+    ] = None,
+    prompt_version: Annotated[str | None, typer.Option(help=PROMPT_VERSION_HELP)] = None,
+    judge_version: Annotated[
+        str | None,
+        typer.Option(
+            help="Correctness judge prompt (correct-v1, correct-v2). "
+            "Default: settings.judge_correct_version."
+        ),
+    ] = None,
+    faithful_version: Annotated[
+        str | None,
+        typer.Option(
+            help="Faithfulness judge prompt (faithful-v1, faithful-v2). "
+            "Default: settings.judge_faithful_version."
+        ),
+    ] = None,
+) -> None:
+    """Part 4: answer quality (judge correctness, faithfulness, citations) with 95% CIs.
+
+    Only the default run (val, baseline, 200 questions, both contexts, rag-v1, k=5, dense,
+    correct-v2, faithful-v2, the default generator and judge models: the DVC stage) writes
+    metrics/eval_answers.json and data/rag/answers_val.jsonl; any other goes to
+    data/rag/runs/<split>-<subset>-<prompt>-k<k>-<mode>[-<what differs>]/. Changing only a judge
+    version reuses the cached answers and only calls the judge.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    from paperpilot.evaluation import answer_eval
+    from paperpilot.evaluation.answers import CORRECT_PROMPTS, FAITHFUL_PROMPTS
+
+    _check_split(split)
+    _check_mode(mode)
+    _check_prompt_version(prompt_version)
+    if judge_version is not None and judge_version not in CORRECT_PROMPTS:
+        raise typer.BadParameter(f"judge version must be one of {', '.join(CORRECT_PROMPTS)}")
+    if faithful_version is not None and faithful_version not in FAITHFUL_PROMPTS:
+        raise typer.BadParameter(f"faithful version must be one of {', '.join(FAITHFUL_PROMPTS)}")
+    if subset not in answer_eval.QUESTION_SETS:
+        raise typer.BadParameter(f"subset must be one of {', '.join(answer_eval.QUESTION_SETS)}")
+    modes = [c.strip() for c in contexts.split(",") if c.strip()]
+    if not modes or any(m not in answer_eval.CONTEXTS for m in modes):
+        raise typer.BadParameter("contexts must be retrieved, oracle or retrieved,oracle")
+    if sample is not None and subset != "baseline":
+        raise typer.BadParameter("--sample only applies to the baseline subset")
+    if sample is not None and sample > answer_eval.BASELINE_SIZE:
+        raise typer.BadParameter(
+            f"--sample must be at most the baseline's {answer_eval.BASELINE_SIZE} questions"
+        )
+    stats = answer_eval.run_answer_eval(
+        get_settings(),
+        split,  # type: ignore[arg-type]
+        sample,
+        modes,  # type: ignore[arg-type]
+        cache_only=cache_only,
+        question_set=subset,
+        k=k,
+        search_mode=mode,  # type: ignore[arg-type]
+        prompt_version=prompt_version,
+        judge_version=judge_version,
+        faithful_version=faithful_version,
+    )
+
+    def cell(m: dict[str, Any]) -> str:
+        if m["mean"] is None:
+            return "-"
+        return f"{m['mean']:.3f} [{m['ci_low']:.3f}, {m['ci_high']:.3f}] n={m['n']}"
+
+    shown = ("correctness_strict", "faithfulness", "token_f1", "cites_positive", "abstained")
+    table = Table(
+        title=f"Answers on {split}, run {stats['run']} ({stats['sample']} QASPER questions, "
+        "95% paper-level CI)"
+    )
+    for column in ("context", "subset", "n", *shown):
+        table.add_column(column)
+    for mode, by_subset in stats["contexts"].items():
+        for subset, m in by_subset.items():
+            table.add_row(mode, subset, str(m["queries"]), *(cell(m[name]) for name in shown))
+    Console().print(table)
+    diff = stats["oracle_minus_retrieved"]
+    if diff is not None:
+        typer.echo(f"oracle - retrieved correctness_strict: {cell(diff['correctness_strict'])}")
+    for mode, counts in stats["generations"].items():
+        typer.echo(
+            f"{mode}: {counts['ok']} answered, {counts['missing']} not in the cache, "
+            f"{counts['context_too_long']} too long, {counts['error']} empty replies; "
+            "unparseable verdicts: "
+            f"{stats['unparseable']['correctness'][mode]} correctness, "
+            f"{stats['unparseable']['faithfulness'][mode]} faithfulness"
+        )
+
+
+@eval_app.command("compare-answers")
+def eval_compare_answers(
+    run_a: Annotated[
+        str,
+        typer.Argument(
+            help="Reference run: 'baseline', a run name under data/rag/runs/, a run directory "
+            "or an answers JSONL."
+        ),
+    ],
+    run_b: Annotated[str, typer.Argument(help="Candidate run, same forms as RUN_A.")],
+    context: Annotated[str, typer.Option(help="retrieved or oracle.")] = "retrieved",
+    dump_pairs: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write the questions whose answers differ here (JSONL), A/B order shuffled and "
+            "hidden, for a blind audit; the key goes to <file>.key.json."
+        ),
+    ] = None,
+    allow_judge_mismatch: Annotated[
+        bool,
+        typer.Option(
+            "--allow-judge-mismatch",
+            help="Compare runs judged with different judge models or prompt versions anyway.",
+        ),
+    ] = False,
+) -> None:
+    """Part 4: B - A on correctness_strict (paper-level paired bootstrap) plus guardrails."""
+    import json
+
+    from rich.console import Console
+    from rich.table import Table
+
+    from paperpilot.evaluation import answer_compare, answer_eval
+
+    if context not in answer_eval.CONTEXTS:
+        raise typer.BadParameter("context must be retrieved or oracle")
+    settings = get_settings()
+    try:
+        path_a = answer_compare.resolve_run(settings, run_a)
+        path_b = answer_compare.resolve_run(settings, run_b)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    try:
+        warnings = answer_compare.check_comparable(
+            answer_compare.read_metadata(settings, path_a),
+            answer_compare.read_metadata(settings, path_b),
+            allow_judge_mismatch,
+        )
+        rows_a = answer_compare.read_rows(path_a)
+        rows_b = answer_compare.read_rows(path_b)
+        result = answer_compare.compare_runs(rows_a, rows_b, context, seed=settings.eval_seed)
+    except ValueError as exc:  # different judges, no common question, missing context
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for warning in warnings:
+        typer.echo(f"WARNING: {warning}", err=True)
+
+    def num(value: Any) -> str:
+        return "-" if value is None else f"{value:.3f}" if isinstance(value, float) else str(value)
+
+    table = Table(
+        title=f"B - A on {result['questions']} questions ({result['papers']} papers, "
+        f"{context} context, {result['resamples']} paper-level resamples)"
+    )
+    for column in ("metric", "n", "A", "B", "B - A", "95% CI"):
+        table.add_column(column)
+    for name, d in (result["primary"] | result["secondary"]).items():
+        ci = "-" if d["ci_low"] is None else f"[{d['ci_low']:.3f}, {d['ci_high']:.3f}]"
+        table.add_row(name, str(d["n"]), num(d["a"]), num(d["b"]), num(d["diff"]), ci)
+    Console().print(table)
+
+    guard = Table(title="Guardrails")
+    for column in ("guardrail", "A", "B", "value", "rule", "status"):
+        guard.add_column(column)
+    for name, g in result["guardrails"].items():
+        guard.add_row(name, num(g["a"]), num(g["b"]), num(g["value"]), g["rule"], g["status"])
+    for name, y in result["yes_no"].items():
+        guard.add_row(name, num(y["a"]), num(y["b"]), "-", f"n={y['n_a']} / {y['n_b']}", "info")
+    Console().print(guard)
+    typer.echo(f"guardrails passed: {result['guardrails_passed']}")
+    typer.echo(json.dumps(result["primary"]))
+    if dump_pairs is not None:
+        n, key_path = answer_compare.dump_blind_pairs(
+            rows_a, rows_b, dump_pairs, context, seed=settings.eval_seed
+        )
+        typer.echo(f"wrote {n} differing pairs to {dump_pairs} (key: {key_path})")
 
 
 @eval_app.command("show")

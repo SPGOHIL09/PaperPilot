@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +25,8 @@ class LLMRequest(BaseModel):
     messages: list[dict[str, str]]
     max_tokens: int
     temperature: float
+    # Extra provider arguments passed to `litellm.completion`, e.g. {"num_ctx": 8192} for Ollama.
+    options: dict[str, Any] = Field(default_factory=dict)
 
 
 def request_key(kind: str, model: str, prompt_version: str, item_id: str) -> str:
@@ -124,6 +126,7 @@ class LiteLLMClient:
         import litellm  # lazy: keeps imports cheap for code paths that only read the cache
 
         kwargs: dict[str, Any] = {
+            **req.options,  # the fields below win over a clashing option
             "model": req.model,
             "messages": req.messages,
             "max_tokens": req.max_tokens,

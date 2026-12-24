@@ -146,3 +146,41 @@ stages:
     metrics:
       - metrics/eval_retrieval.json:
           cache: false
+
+  # Part 4: answer quality on a fixed sample of val QASPER questions (retrieved vs oracle context).
+  # Calls the generator (settings.llm_model) and the judge (settings.judge_model) for cache
+  # misses, e.g. with Ollama running locally; the cache is persisted so reruns cost no LLM calls.
+  eval_answers:
+    # Every flag of the default run is pinned (tests/test_evaluation_answer_eval.py checks that
+    # this command is the run that writes the DVC outputs).
+    cmd: >-
+      uv run --extra ml paperpilot eval answers --split val --sample 200 --k 5 --mode dense
+      --prompt-version rag-v1 --judge-version correct-v2 --faithful-version faithful-v2
+    deps:
+      - data/eval/val.jsonl
+      - data/index
+      - data/processed/chunks.jsonl  # its digest must match the labels' and the index's
+      - metrics/index.json
+      - metrics/eval_dataset.json
+      - src/paperpilot/rag
+      - src/paperpilot/evaluation/answers.py
+      - src/paperpilot/evaluation/answer_eval.py
+      - src/paperpilot/evaluation/llm.py
+      - src/paperpilot/evaluation/metrics.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/evaluation/synth.py
+      - src/paperpilot/evaluation/align.py
+      - src/paperpilot/evaluation/schema.py
+      - src/paperpilot/indexing/search.py
+      - src/paperpilot/indexing/pipeline.py
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/schema.py
+      - src/paperpilot/config.py
+      - src/paperpilot/cli.py
+    outs:
+      - data/rag/llm_cache:
+          persist: true  # generator + judge replies: keep them between runs
+      - data/rag/answers_val.jsonl
+    metrics:
+      - metrics/eval_answers.json:
+          cache: false

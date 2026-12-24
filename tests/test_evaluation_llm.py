@@ -164,6 +164,18 @@ def test_retry_on_429_with_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(sleeps) == 1 and 1.0 <= sleeps[0] <= 2.0
 
 
+def test_options_are_passed_to_litellm(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_litellm(monkeypatch, ["a", "b"])
+    client = LiteLLMClient("ollama/x", rpm=0)
+    req = _req("p#0").model_copy(update={"options": {"num_ctx": 8192, "max_tokens": 1}})
+    assert client.complete(req) == "a"
+    assert calls[0]["num_ctx"] == 8192
+    assert calls[0]["max_tokens"] == 64  # the request's own fields win over options
+    client.complete(_req("p#1"))
+    assert "num_ctx" not in calls[1]
+    assert _req("p#2").options == {} and _req("p#2").options is not _req("p#3").options
+
+
 def test_no_retry_on_client_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class BadRequest(Exception):
         status_code = 400

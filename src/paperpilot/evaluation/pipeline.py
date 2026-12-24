@@ -18,7 +18,7 @@ import random
 import statistics
 import warnings
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import groupby
@@ -841,23 +841,38 @@ def score_query(ranked: Sequence[str], positives: Collection[str]) -> dict[str, 
 
 
 def aggregate(
-    queries: Sequence[EvalQuery], scores: Sequence[dict[str, float]], seed: int
+    queries: Sequence[EvalQuery],
+    scores: Sequence[Mapping[str, float | None]],
+    seed: int,
+    metrics: Sequence[str] = METRICS,
+    by_source: bool = True,
+    with_counts: bool = False,
 ) -> dict[str, Any]:
-    """Mean and 95% paper-level bootstrap CI of each metric, per source and over all queries."""
+    """Mean and 95% paper-level bootstrap CI of each metric, per source and over all queries.
+
+    A None score means the metric does not apply to that query (e.g. faithfulness of an
+    abstention): it is left out of that metric's mean. `with_counts` adds `n`, the number of
+    scored queries, to each metric; a metric no query has gets null mean and CI.
+    `by_source=False` returns only "all".
+    """
     out: dict[str, Any] = {}
-    for source in (*SOURCES, "all"):
+    for source in (*SOURCES, "all") if by_source else ("all",):
         idx = [i for i, q in enumerate(queries) if source == "all" or q.source == source]
         if not idx:
             continue
         groups = [queries[i].paper_id for i in idx]
         entry: dict[str, Any] = {"queries": len(idx), "papers": len(set(groups))}
-        for name in METRICS:
-            mean, low, high = bootstrap_ci([scores[i][name] for i in idx], groups, seed=seed)
-            entry[name] = {
-                "mean": round(mean, 4),
-                "ci_low": round(low, 4),
-                "ci_high": round(high, 4),
-            }
+        for name in metrics:
+            scored = [i for i in idx if scores[i][name] is not None]
+            values = [float(scores[i][name]) for i in scored]  # type: ignore[arg-type]
+            stat: dict[str, Any] = {"n": len(scored)} if with_counts else {}
+            if not scored:
+                stat |= {"mean": None, "ci_low": None, "ci_high": None}
+            else:
+                paper_ids = [queries[i].paper_id for i in scored]
+                mean, low, high = bootstrap_ci(values, paper_ids, seed=seed)
+                stat |= {"mean": round(mean, 4), "ci_low": round(low, 4), "ci_high": round(high, 4)}
+            entry[name] = stat
         out[source] = entry
     return out
 
