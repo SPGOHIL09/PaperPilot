@@ -7,17 +7,17 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | # | Concept | Built in |
 |---|---------|----------|
 | 1 | [The problem: why an LLM alone isn't enough](#1-the-problem-why-an-llm-alone-isnt-enough) | – |
-| 2 | [RAG: Retrieval-Augmented Generation](#2-rag-retrieval-augmented-generation) | Parts 2–4 |
+| 2 | [RAG: Retrieval-Augmented Generation](#2-rag-retrieval-augmented-generation) | Parts 2–4 ✅ |
 | 3 | [The corpus and why text quality matters](#3-the-corpus-and-why-text-quality-matters) | Part 1 ✅ |
 | 4 | [Embeddings](#4-embeddings) | Part 2 ✅ |
 | 5 | [Chunking](#5-chunking) | Part 2 ✅ |
 | 6 | [Vector databases and nearest-neighbour search](#6-vector-databases-and-nearest-neighbour-search) | Part 2 ✅ |
 | 7 | [Keyword search (BM25) and hybrid search](#7-keyword-search-bm25-and-hybrid-search) | Part 2 ✅ |
-| 8 | [Reranking](#8-reranking) | Parts 4, 6 |
-| 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 |
-| 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage) | Part 3 ✅ (retrieval), Part 4 (answers) |
+| 8 | [Reranking](#8-reranking) | Part 6 (deferred from Part 4) |
+| 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 ✅ |
+| 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage, oracle ablation, tuning protocol, guardrails, bugs in the measurement code) | Part 3 ✅ (retrieval), Part 4 ✅ (answers) |
 | 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) | Part 5 |
-| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) | Parts 0, 1, 4, 7–10 |
+| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation) | Parts 0, 1, 4 ✅, 7–10 |
 
 ## How to use this guide
 
@@ -60,7 +60,7 @@ Ask a plain LLM *"What rank does the LoRA paper use for GPT-3?"* and three thing
 - **It can't show its source.** Even when it's right, you can't check where the claim came from.
 
 Why not just paste all the papers into the prompt? 2,000 papers × ~10,000 tokens each is about
-20 million tokens. The model we use (Llama 3.3 70B) accepts about 128,000. Even if it fit, you
+20 million tokens. The generator we use (local qwen2.5:7b, run with `num_ctx` 8192; the model's native window is larger, but Ollama's `num_ctx` is what limits it) accepts about 8,192. Even if it fit, you
 would pay for 20M tokens on every question, and models get worse at finding a detail in very
 long inputs.
 
@@ -111,6 +111,15 @@ The key insight: **the quality of a RAG system is mostly decided by retrieval.**
 paragraph isn't in the top 5, even the best LLM can't answer. That's why PaperPilot spends most
 of its effort on retrieval: clean text (Part 1), good chunks and hybrid search (Part 2),
 measuring retrieval (Part 3) and fine-tuning the retriever (Part 5).
+
+*Measured in Part 4 ✅* ([04-rag-baseline.md](parts/04-rag-baseline.md)): on 200 QASPER val
+questions (qwen2.5:7b, dense, k=5) the retrieval hit rate is 0.47, and strict answer correctness
+(judge `correct-v2`) is 0.697 when retrieval hit but 0.222 when it missed. Giving the generator the
+gold chunks instead ("oracle context") raises strict correctness from 0.445 to 0.625 (gap +0.180
+[0.111, 0.246]; under the lenient `correct-v1` judge, 0.600 to 0.720, gap +0.120 [0.055, 0.183]: the
+judge moves the level, both agree on the direction). That is the evidence behind the sentence above.
+The pipeline as built has no reranker: the "Rerank" box in the diagram is deferred to Part 6, and the
+Part 4 default is dense search, k=5.
 
 **Where it lives in the architecture** ([README](../README.md#architecture)): everything left of
 Qdrant is the offline phase; FastAPI → Qdrant → Rerank → LLM is the online phase.
@@ -351,7 +360,9 @@ thing to test.
 
 ## 8. Reranking
 
-*Built in Part 4 (off-the-shelf), fine-tuned in Part 6 (stretch).*
+*Not built yet: deferred to Part 6 (stretch). Part 4 considered an off-the-shelf reranker and
+decided against it for the baseline; the baseline pipeline is dense search, k=5, no rerank
+([04-rag-baseline.md](parts/04-rag-baseline.md)).*
 
 Retrieval is a **recall** step: cast a wide net quickly (top 50). **Reranking** is a **precision**
 step: look carefully at those 50 and pick the best 5.
@@ -388,17 +399,28 @@ That's why real systems use both: cheap and wide first, expensive and precise se
 
 ## 9. Generation: grounded answers with citations
 
-*Built in Part 4.*
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md).*
 
-The final step builds a **prompt**: instructions + the top chunks (each tagged with its paper
-and section) + the question. The instructions tell the LLM to answer **only from the given
-passages**, cite them like `[LoRA, §4]`, and say "I don't know" if the passages don't contain
-the answer. This is called **grounding**: the answer is tied to retrieved evidence, which
-reduces hallucination and lets the user check every claim.
+The final step builds a **prompt**: instructions + the top chunks (each numbered, with its paper
+title and section) + the question. The instructions tell the LLM to answer **only from the given
+passages**, cite them as `[n]` (the passage number), and reply exactly `I don't know.` if the
+passages don't contain the answer. This is called **grounding**: the answer is tied to retrieved
+evidence, which reduces hallucination and lets the user check every claim. Numbered citations are
+machine-checkable: `parse_citations` maps each `[n]` to a chunk id, so code can ask "did it cite a
+gold chunk?" and "did it cite a passage that was never given?" (`invalid_citations`).
 
 All LLM calls go through **LiteLLM**, a library that gives one interface to many providers. The
-model is a config string (`settings.llm_model`): Groq's free tier by default, or a local model
-through Ollama, with no code changes.
+model is a config string (`settings.llm_model`). Part 4 runs `ollama_chat/qwen2.5:7b` locally
+(temperature 0, 300 max tokens, `num_ctx` 8192 so Ollama does not silently cut the prompt); a
+hosted model needs only a different string. Why local: a Groq free tier's daily token limits make
+~2k-token prompts x hundreds of questions x 2 contexts, plus judging, impractical, and the Colab
+credits for the Part 3 vLLM route ran out; local is free, offline and cache-friendly (calls still go
+through the `llm_rpm` limiter). The generator (Qwen) and the judge (Llama) are different families.
+
+What the baseline showed: prompt version `rag-v1` abstains on 24.5% of questions (18.5% even with the
+gold chunks), and only 19% of yes/no questions open with yes or no. A second prompt (`rag-v2`)
+fixed both but pushed the unsupported-answer rate up, so it did not ship: the trade-off between
+abstaining and guessing is the central design tension of grounded generation (see 10.9 and 10.10).
 
 #### Go deeper
 - **Read:** [Lost in the Middle](https://arxiv.org/abs/2307.03172) (where in the prompt to put
@@ -415,11 +437,12 @@ through Ollama, with no code changes.
 ## 10. Evaluation: how you know it works
 
 *Dataset and retrieval metrics built in Part 3 ✅ (deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md)).
-The full RAG baseline and answer metrics come in Part 4.*
+The RAG baseline and answer metrics were built in Part 4 ✅ ([04-rag-baseline.md](parts/04-rag-baseline.md)).*
 
 Without numbers, "it seems better" means nothing. RAG is evaluated in two layers: **retrieval**
 (did the right chunk come back?) and **answers** (is what the LLM wrote correct and grounded?).
-Part 3 builds the first layer. It breaks down into five ideas, each with its own section:
+Part 3 builds the first layer and Part 4 the second. It breaks down into these ideas, each with its
+own section:
 
 | Section | The question it answers |
 |---|---|
@@ -428,6 +451,12 @@ Part 3 builds the first layer. It breaks down into five ideas, each with its own
 | [10.3 Confidence intervals](#103-confidence-intervals-the-bootstrap-grouped-by-paper) | Is a difference of 4 points real or noise? |
 | [10.4 LLM-generated test data and LLM-as-judge](#104-llm-generated-test-data-and-llm-as-judge) | Can an LLM write the test, and who checks the LLM? |
 | [10.5 Data leakage](#105-data-leakage-split-by-document) | How do you stop the model from seeing the test? |
+| [10.6 Answer metrics](#106-answer-metrics) | Is the generated answer right, grounded and cited? |
+| [10.7 Oracle-context ablation](#107-oracle-context-ablation) | Is the retriever or the generator to blame? |
+| [10.8 Auditing an LLM judge](#108-auditing-an-llm-judge-and-its-failure-modes) | Can the judge be trusted, and how does it fail? |
+| [10.9 Pre-registered tuning protocol](#109-pre-registered-tuning-protocol-dont-overfit-the-dev-set) | How do you tune without fooling yourself? |
+| [10.10 Guardrail metrics](#1010-guardrail-metrics) | How do you stop a metric from being gamed? |
+| [10.11 Bugs in the measurement code](#1011-bugs-in-the-measurement-code) | What if the evaluation itself is wrong? |
 
 #### Go deeper
 - **Read:** Hamel Husain, [Your AI product needs evals](https://hamel.dev/blog/posts/evals/)
@@ -550,8 +579,12 @@ independent would give about ±0.033 around 0.514; resampling the 273 papers giv
 To compare two systems, score both on the *same* questions and bootstrap the per-question
 *difference* (`paired_bootstrap_diff`): the difficulty shared by both systems cancels out, so
 smaller real gains become visible. If the interval of the difference excludes 0, the systems differ.
-(Today's tables compare separate intervals, which is cautious: overlapping intervals do not prove
-two systems are equal.) For a proportion measured on very few items, like the 44 judge-accepted
+(Part 3's retrieval tables compare separate intervals, which is cautious: overlapping intervals do not
+prove two systems are equal. Part 4 ✅ uses the paired form throughout: oracle minus retrieved
+context, +0.180 [0.111, 0.246] on strict correctness with `correct-v2` (+0.120 [0.055, 0.183] under the lenient `correct-v1`) over 200 questions from 147 papers, and every
+prompt-versus-prompt comparison; see [04-rag-baseline.md](parts/04-rag-baseline.md). The same
+method chose dense over hybrid: on 868 QASPER questions dense beat hybrid by +0.041 [0.013, 0.070]
+recall@5.) For a proportion measured on very few items, like the 44 judge-accepted
 questions of the blind holdout (35 good, 0.795, Wilson interval 0.65-0.89), the interval is wide however you compute it:
 the lesson is sample size.
 
@@ -605,6 +638,8 @@ Also: use a *different* model family as judge than as generator (LLMs favour the
 report the precision and a confidence interval rather than "it works", and say who the labeller
 was: our audit labels came from a second LLM, not a human (`paperpilot eval audit` is the
 human version).
+
+*Part 4 ✅ judges answers the same way and audits that judge too: see 10.8.*
 
 #### Go deeper
 - **Read:** Hamel Husain, [Using LLM-as-a-judge for evaluation](https://hamel.dev/blog/posts/llm-judge/)
@@ -660,23 +695,194 @@ split = bucket(sha256("13:" + paper_id))     # train 70% / val 15% / test 15%
 
 ### 10.6 Answer metrics
 
-*Part 4.*
+*Built in Part 4 ✅ ([answers.py](../src/paperpilot/evaluation/answers.py),
+[answer_eval.py](../src/paperpilot/evaluation/answer_eval.py)). Deep dive:
+[04-rag-baseline.md](parts/04-rag-baseline.md).*
 
-Retrieval metrics don't say whether the final answer is right. Two answer-level checks:
-- **Correctness**: does the answer match a reference answer?
-- **Faithfulness**: is every claim supported by the retrieved chunks (no hallucination)?
+Retrieval metrics don't say whether the final answer is right. Part 4 scores each answer with:
+- **Correctness** (LLM judge: 1 / 0.5 / 0 against QASPER's reference answer). The judge sees the
+  question, the reference with its `BIBREF19`-style placeholders removed, and the answer, not the
+  passages.
+- **`correctness_strict`**, the primary metric: correctness with abstentions forced to 0, because
+  the judge sometimes credited "I don't know.".
+- **Faithfulness** (LLM judge: is every claim supported by the passages the answer cites?) and the
+  derived **unsupported-answer rate**: answered and judged not faithful. Abstentions count as 0;
+  answered rows with no valid citation get no verdict and are excluded (n=199, not 200).
+- **Deterministic checks, no LLM:** token recall and F1 against the reference, whether yes/no
+  questions open with the right yes/no, citation presence and validity, whether a cited chunk is a
+  gold chunk, answer length, hedging words, abstention.
 
-These are judged by an LLM-as-judge (10.4): cheaper than human grading, but only as good as its
-measured agreement with a hand-labelled sample. Part 3 stores a reference `answer` with every
-question, but they need care before Part 4 uses them: QASPER's extractive answers still contain
-citation placeholders (e.g. `BIBREF19; BIBREF20`), and a synthetic answer is just the generator's
-answer to its own question.
+Baseline (200 questions, `correct-v2` + `faithful-v2`): strict correctness 0.445 (0.600 under the
+failed `correct-v1`), abstention 24.5%, unsupported rate 0.151, valid citation on 99.3% of answers,
+35 words per answer. Judge-based numbers are only as good as the judge's measured agreement with
+labels (10.8): always name the judge next to an absolute number.
 
 #### Go deeper
-- **Read:** [RAGAS](https://arxiv.org/abs/2309.15217) (faithfulness and answer metrics for RAG).
+- **Read:** [RAGAS](https://arxiv.org/abs/2309.15217) (faithfulness and answer metrics for RAG);
+  [Evaluation of Retrieval-Augmented Generation: A Survey](https://arxiv.org/abs/2405.07437).
 - **Book:** *AI Engineering*, ch. 3-4.
-- **Try it:** before Part 4, take 5 QASPER questions and write the answer you'd expect from the
-  evidence. Which would a judge find easy to grade, and which would be ambiguous?
+- **Try it:** open `data/rag/answers_val.jsonl`, take 5 rows and write your own 1 / 0.5 / 0 from the
+  reference and the answer. Compare with `contexts.retrieved.scores.correctness`. Which rows were
+  easy to grade and which ambiguous? Then print `contexts.retrieved.scores.token_f1` for the same
+  rows: how often does a correct answer have a low F1, and why?
+
+### 10.7 Oracle-context ablation
+
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#oracle-context-ablation-how-to-split-blame-between-retriever-and-generator).*
+
+A RAG answer can fail because the right passage never reached the LLM (a retrieval failure) or
+because it did and the LLM still got it wrong (a generation failure). An **oracle-context
+ablation** separates the two: run the same generator once on the retrieved passages and once on
+the **gold** passages, then compare. The difference is the most that perfect retrieval could add;
+the oracle score itself is the generator's ceiling. "Ablation" means removing or replacing one
+component (here, replacing the retriever with the answer key) to see what it contributes.
+
+PaperPilot, 200 questions, `correct-v2`: strict correctness 0.445 retrieved vs 0.625 oracle, gap
+**+0.180 [0.111, 0.246]** (with the lenient `correct-v1`: 0.600 vs 0.720, +0.120 [0.055, 0.183]).
+Splitting by whether retrieval hit (0.47 of questions), strict correctness with the retrieved
+context is 0.697 on hits and 0.222 on misses. The oracle is not 1.0, so the generator and judge lose
+a lot too: it still abstains on 18.5%. Part 5 targets the retrieval part of the gap; a prompt change
+targets the rest.
+
+#### Go deeper
+- **Read:** [Lost in the Middle](https://arxiv.org/abs/2307.03172) (what happens even when the gold
+  passage is in the context); Anthropic, [Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval)
+  (retrieval-failure rates as the target metric).
+- **Book:** *AI Engineering*, ch. 6 (RAG evaluation).
+- **Try it:** in `playground/oracle_gap.py` read `data/rag/answers_val.jsonl` and, for the rows with
+  `retrieval_hit` false, print the question, the retrieved and the gold chunk ids, and both answers
+  for 5 rows. Where the oracle answer is also wrong, what is the cause? That is the generator ceiling.
+
+### 10.8 Auditing an LLM judge and its failure modes
+
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#llm-as-judge-and-how-it-fails).
+Builds on 10.4.*
+
+A judge is a model, so it needs a test set of its own: **audit** it against labels before relying
+on its scores. Typical failure modes (the first four seen in Part 4; the last two designed against):
+- **Leniency:** it gives full marks to wrong answers. `correct-v1` scored 1.0 for answers a labeller
+  marked wrong in 4 of 10 cases.
+- **Noise in the middle scores:** a 0.5 is close to a coin flip.
+- **Metric gaming through the judge:** a guess can outscore an honest "I don't know.", so a prompt
+  that turns abstentions into guesses looks better than it is (with `correct-v1` the `rag-v2` gain
+  looked like +0.177; with `correct-v2` it was +0.095).
+- **The judge is the biggest source of uncertainty:** the baseline's strict correctness is 0.445
+  under `correct-v2` and 0.600 under `correct-v1`, a 0.155 swing against a confidence interval of
+  about +-0.06.
+- **Same-family bias:** judges favour text like their own, so generator and judge are different
+  families (Qwen and Llama here).
+- **Unparseable replies:** counted (`unparseable`), never guessed.
+
+The audit, in order: choose the sample (30 non-abstained answers, 10 per judge score) so every score
+is checked; label **blind** to the judge's score; fix the pass bar **before** looking (24/30);
+define agreement (judge 1.0 = "correct", 0.5 and 0 = "not correct", against binary human labels);
+report the interval (23/30 has Wilson 95% [0.59, 0.88], so the bar was missed and the interval is
+wide). `correct-v2` was then written from the *types* of failure seen, not by iterating on single
+items, and agreed on 25/30, passing narrowly. But it was scored on the same 30 items, so 25/30 is
+optimistic and a fresh labelled set is needed. State the limits: 29 of 30 labels were produced by
+Claude acting as the human, so this is agreement with another LLM, and the faithfulness judge
+(which runs the unsupported-answer guardrail) was not audited.
+
+#### Go deeper
+- **Read:** [Judging LLM-as-a-Judge](https://arxiv.org/abs/2306.05685); Hamel Husain,
+  [Using LLM-as-a-Judge For Evaluation: A Complete Guide](https://hamel.dev/blog/posts/llm-judge/);
+  [LLM Evaluators Recognize and Favor Their Own Generations](https://arxiv.org/abs/2404.13076);
+  [Wilson interval](https://en.wikipedia.org/wiki/Binomial_proportion_confidence_interval).
+- **Book:** *AI Engineering*, ch. 3 ("AI as a judge" and its limitations).
+- **Try it:** label 10 answers the judge scored 1.0 (see the exercise in
+  [04-rag-baseline.md](parts/04-rag-baseline.md#try-it)) without looking at the score, and count how
+  many you would mark wrong. Then compute the Wilson interval for "agrees with me" on your 10 and
+  see how wide it is: what sample size would you need to tell 70% from 85%?
+
+### 10.9 Pre-registered tuning protocol: don't overfit the dev set
+
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#pre-registered-tuning-protocol-do-not-overfit-the-dev-set).*
+
+Try enough variants on one question set and the best one will look good partly by luck (it was
+selected for being lucky on those questions), so its score overstates what it will do on new
+questions. This is **overfitting the dev set**, and it needs no training at all: your own choice of
+prompt is the "fitting". The defences are structural:
+- **Keep a reported baseline you never tune on** (here 200 questions, 147 papers).
+- **A separate tuning set** (200 other questions from the baseline's papers) for trying variants.
+- **A confirmation set** disjoint from both (339 questions, 126 papers), used once, only for a
+  winner.
+- **A test split nobody touches** until the end.
+- **Write the decision rules before running anything** (**pre-registration**, borrowed from
+  science): at most 4 variants, primary metric `correctness_strict`, a gain of at least +0.03 to earn
+  a confirmation run, guardrails (10.10).
+
+Result: three variants tried on the tuning set (rag-v2 k5 +0.095 [0.053, 0.141], rag-v1 k10 +0.048
+[-0.013, 0.109], rag-v2 k10 +0.107 [0.045, 0.170]; paired vs rag-v1 k5, judged with `correct-v2` and
+`faithful-v2`). Every one failed: the rag-v2 variants on the unsupported-answer guardrail, rag-v1 k10
+because its interval includes 0 and it also failed the unsupported-answer guardrail (faithfulness also fell). So no confirmation run was
+spent (the confirm-set sizes, 339 questions and 126 papers, come from the subset code and were
+never run) and the baseline stays. The protocol's value is that "no" was a legitimate, pre-agreed
+outcome. `select_questions` in `answer_eval.py` builds the sets deterministically from the seed;
+`--sample N` is a prefix of the baseline's draw, so it can never leak into tune or confirm.
+
+#### Go deeper
+- **Read:** Recht et al., [Do ImageNet Classifiers Generalize to ImageNet?](https://arxiv.org/abs/1902.10811);
+  Blum and Hardt, [The Ladder](https://arxiv.org/abs/1502.04585) (a reliable leaderboard when people
+  reuse a holdout set); Wikipedia, [Preregistration (science)](https://en.wikipedia.org/wiki/Preregistration_(science)).
+- **Book:** *Designing Machine Learning Systems*, ch. 6 (offline evaluation) and ch. 5 (the leakage
+  section, applied to tuning).
+- **Try it:** simulate it. Draw 200 "questions" each answered correctly with probability 0.6, score 20
+  "variants" that are pure noise, and keep the best score. Repeat 1,000 times and plot the average
+  best score. How far above 0.6 is it? Now re-score the winner on 200 fresh questions: where does it
+  land? That drop is what the confirmation set exists to expose.
+
+### 10.10 Guardrail metrics
+
+*Built in Part 4 ✅ ([answer_compare.py](../src/paperpilot/evaluation/answer_compare.py)). Deep dive:
+[04-rag-baseline.md](parts/04-rag-baseline.md#guardrail-metrics).*
+
+When you optimise one metric, something else can quietly get worse (Goodhart's law: a measure that
+becomes a target stops being a good measure). A **guardrail** is a second metric that must *not*
+worsen for a change to count. Part 4's, for B (candidate) minus A (reference): unsupported-answer
+rate upper CI below +0.05; median answer length at most 1.25x; citation rate drop at most 0.05;
+latency p95 at most 2x. Yes/no accuracy is reported only.
+
+The guardrail earned its keep: `rag-v2` raised strict correctness by +0.095 [0.053, 0.141] while
+abstentions fell from 26% to 1%, but the unsupported-answer rate rose from 0.110 to 0.183 and the
+guardrail failed. The model had traded honest "I don't know."s for confident answers the
+faithfulness judge could not support. `rag-v1` at k=10 and `rag-v2` at k=10 also failed (unsupported
+0.101 to 0.196 and 0.108 to 0.226). Caveat: that faithfulness judge is not hand-audited, so the
+guardrail is itself only as reliable as an unvalidated LLM. (These rates are from `faithful-v2`; the
+first numbers, 0.345 to 0.450, came from the buggy `faithful-v1`, see 10.11. The decision did not
+change.)
+
+#### Go deeper
+- **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+  (rule on monitoring several metrics); Wikipedia, [Goodhart's law](https://en.wikipedia.org/wiki/Goodhart%27s_law).
+- **Book:** *AI Engineering*, ch. 4 (evaluating AI systems on several criteria).
+- **Try it:** run `uv run paperpilot eval compare-answers val-tune-rag-v1-k5-dense-retrieved
+  val-tune-rag-v2-k5-dense-retrieved`. Which guardrail fails? Pick a rule you would add (for example a
+  cap on the abstention rate falling too far) and say what failure it would catch.
+
+### 10.11 Bugs in the measurement code
+
+*Hit in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#a-bug-review-caught-the-faithfulness-judge-saw-the-wrong-labels).*
+
+Evaluation code is code, and its bugs are the worst kind: they produce plausible numbers. In Part 4
+the faithfulness judge was shown the cited passages relabelled `[1]..[m]` while the answer kept its
+original `[n]`, so an answer citing `[3]` was judged against a passage labelled `[1]`. In 157 of the
+308 baseline verdicts the numbers mismatched, and the faithful rate was 0.541 mismatched against
+0.848 matched. The unsupported-answer rate reported earlier (0.31) was wrong; corrected it is 0.151
+(retrieved) and 0.128 (oracle). The fix, `faithful-v2`, labels passages with the answer's own numbers;
+v1 stays in the code and the version is in the cache key, so the correction was a re-judge from cached
+answers. The guardrail decision was re-run and did not change. Habits that make this survivable:
+review the evaluation code, not only the model; look at a few raw judge inputs; slice a metric by a
+suspicious variable (here, matched versus mismatched labels); version judge prompts.
+
+#### Go deeper
+- **Read:** Hamel Husain, [Your AI product needs evals](https://hamel.dev/blog/posts/evals/) (look at
+  your data); Sculley et al., [Hidden Technical Debt in Machine Learning Systems](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html);
+  Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml).
+- **Book:** *AI Engineering*, ch. 4 (evaluating AI systems); *Designing Machine Learning Systems*, ch. 6.
+- **Try it:** with `build_faithful_request` from `paperpilot.evaluation.answers`, build a request for
+  the answer `"It is 8 [3]."` and passage `(3, "text")` with `"faithful-v1"` and with `"faithful-v2"`;
+  print the user message of each. Then open `data/rag/answers_val.jsonl`, find five answers that cite
+  only `[2]` or higher, and decide what v1's judge saw.
 
 ## 11. Fine-tuning the retriever
 
@@ -752,8 +958,8 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Reproducible environment | **uv** + `uv.lock` | 0 ✅ | Pins every dependency version |
 | Consistent config | **pydantic-settings** | 0 ✅ | One `Settings` class, overridable by `PAPERPILOT_*` env vars |
 | Code quality gate | **ruff, mypy, pytest, GitHub Actions** | 0 ✅ | Every push is linted, type-checked and tested |
-| Reproducible data | **DVC** | 1, 3 ✅ | Versions data next to the code; reruns only changed stages. Part 3 also tracks the cache of LLM answers, so a rebuild needs no GPU or API |
-| Experiment tracking | **MLflow** | 3 ✅, 4–5 | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline) |
+| Reproducible data | **DVC** | 1, 3, 4 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API |
+| Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests) |
 | Model registry | **MLflow registry** | 5, 8 | Versions models; marks which one is "production" |
 | Evaluation gate | **CI + eval set** | 8 | A new model is promoted only if its metrics beat the current one |
 | Serving | **FastAPI + Docker Compose** | 7 | HTTP `/query` API, packaged with Qdrant so it runs anywhere |
@@ -772,7 +978,82 @@ Two ideas worth being able to explain:
   system answers "I don't know") and triggers retraining when they diverge. That's the
   "feedback" arrow in the architecture diagram.
 
+### 12.1 Prompt versioning and cache keys
+
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#prompt-versioning-and-cache-keys).*
+
+A prompt is code that changes behaviour, so it gets a version string (`rag-v1`, `rag-v2`,
+`correct-v1`, `correct-v2`, `faithful-v1`, `faithful-v2`). The version is part of the **cache key**
+of every LLM call: `request_key(kind, model, prompt_version, item)` hashes them together. The RAG
+answer key is exactly model + prompt version + query + chunk ids. Consequences: a rerun with the same
+inputs costs no LLM call; changing model, prompt version or retrieved chunk ids automatically misses
+the cache; and a prompt's text must never be edited in place (cached answers would no longer match
+it), so you add a new version (that is how `faithful-v2` fixed a bug while v1's verdicts stayed
+valid). The key does **not** cover the chunk text, `max_tokens`, temperature or `num_ctx`; the chunks
+digest is checked against the labels and index and recorded in the metrics, but it is not in the key.
+Know what your key leaves out: a chunk whose text changed but whose id did not would reuse a stale
+answer.
+
 #### Go deeper
+- **Read:** Hamel Husain, [Your AI product needs evals](https://hamel.dev/blog/posts/evals/);
+  LiteLLM, [Ollama provider](https://docs.litellm.ai/docs/providers/ollama); Ollama,
+  [context length](https://docs.ollama.com/context-length).
+- **Book:** *AI Engineering*, ch. 5 (prompt engineering, including prompt versioning).
+- **Try it:** in a Python shell import `answer_key` from `paperpilot.rag.pipeline` and print the key
+  for the same question with `rag-v1`, `rag-v2`, and two different context id lists. Which edits
+  change the key? Then think of one change that *should* invalidate a cached answer but does not
+  (hint: what is not in the key?).
+
+### 12.2 DVC dependency staleness
+
+*Hit in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#dvc-dependency-staleness).*
+
+DVC decides whether a stage is stale by hashing its `deps`. If a stage depends on a whole file such
+as `src/paperpilot/config.py`, any edit to that file (even adding an unrelated setting) marks every
+dependent stage stale. The real costs here: `dvc repro` would *not* re-run LLM calls (the answer
+cache is a persisted output, so keys still hit), but the upstream `chunk` and `index` stages also
+depend on `config.py` and would re-embed the corpus; and a cache-only re-run overwrites the recorded
+generation latency (we restored it from an archive: a known wart). `dvc commit` records the current
+outputs as up to date; it is an override, so use it only after checking that nothing relevant changed.
+
+The proper fix is `params:` dependencies on just the keys a stage reads. DVC can read Python params
+files, but it would only see the defaults written in `config.py`, not `PAPERPILOT_*` environment
+overrides, and pydantic's annotated fields may not parse. The robust fix is a `params.yaml` that
+`Settings` reads (future work).
+
+#### Go deeper
+- **Read:** DVC, [`dvc commit`](https://doc.dvc.org/command-reference/commit) and
+  [`params` in dvc.yaml](https://doc.dvc.org/user-guide/project-structure/dvcyaml-files).
+- **Book:** *Designing Machine Learning Systems*, ch. 6 (experiment tracking and versioning).
+- **Try it:** in a scratch git repo (`playground/dvc_demo`), create a stage that depends on a whole
+  `config.yaml` and a second one that depends on `config.yaml` via `params: [a]`. Change only key `b`
+  and run `uv run --with dvc dvc status`: which stage is stale? Then use `dvc commit` on the first and
+  read the diff of `dvc.lock`.
+
+### 12.3 Run isolation: only one run writes the tracked outputs
+
+*Built in Part 4 ✅. Deep dive: [04-rag-baseline.md](parts/04-rag-baseline.md#run-isolation-and-names).*
+
+A DVC stage owns its outputs and metrics files, so an experiment that writes to the same paths would
+silently replace the reported baseline. Part 4 makes this structural: `RunConfig` describes a run
+(split, question set, sample, contexts, prompt, `k`, mode, both judge versions, both models), and
+only a run equal to `DEFAULT_RUN` writes `metrics/eval_answers.json` and `answers_val.jsonl`. The
+`dvc.yaml` command pins every flag, and a test fails if that command ever stops being the default run.
+Everything else goes to `data/rag/runs/<name>/`, where `run_name` builds the name from the fields that
+differ. Related guards: `--sample N` is a prefix of the baseline's seeded draw, and `compare-answers`
+refuses to compare runs judged with different judge versions (`--allow-judge-mismatch` overrides).
+`ask` never uses the DVC-tracked cache.
+
+#### Go deeper
+- **Read:** DVC, [`dvc metrics`](https://doc.dvc.org/command-reference/metrics) and
+  [`dvc.yaml` files](https://doc.dvc.org/user-guide/project-structure/dvcyaml-files).
+- **Book:** *Designing Machine Learning Systems*, ch. 6 (experiment tracking and versioning).
+- **Try it:** run `uv run --extra ml paperpilot eval answers --sample 5 --contexts retrieved --cache-only`
+  (no LLM calls; missing answers are just counted). Check `git status` and `ls data/rag/runs`:
+  `metrics/eval_answers.json` is untouched and a new run directory appears. Which flags would you
+  change to make it the default run?
+
+#### Go deeper (MLOps as a whole)
 - **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
   (practical, short rules); [Hidden Technical Debt in Machine Learning Systems](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html)
   (Sculley et al., 2015), the classic paper on why ML code rots, and the reason MLOps exists;

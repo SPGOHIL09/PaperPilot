@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -47,9 +48,20 @@ class Settings(BaseSettings):
     top_k: int = 5
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
-    # Default: free Groq tier. Local fallback: "ollama/qwen2.5:7b".
-    llm_model: str = "groq/llama-3.3-70b-versatile"
+    # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
+    llm_model: str = "ollama_chat/qwen2.5:7b"
     llm_api_key: SecretStr | None = None
+    llm_num_ctx: int = 8192  # Ollama context window (tokens) for generation
+    rag_max_tokens: int = 300  # max tokens in a generated answer
+    rag_search_mode: Literal["dense", "bm25", "hybrid"] = "dense"
+    rag_prompt_version: str = "rag-v1"  # a key of paperpilot.rag.prompt.PROMPTS
+    rag_dir: Path = Path("data/rag")
+    # Correctness judge prompt for `eval answers`: a key of evaluation.answers.CORRECT_PROMPTS.
+    # Runs with another version than correct-v2 go to their own run dir (`...-correct-v1`).
+    judge_correct_version: str = "correct-v2"
+    # Faithfulness judge prompt: a key of evaluation.answers.FAITHFUL_PROMPTS. Runs with another
+    # version than faithful-v2 go to their own run dir (`...-faithful-v1`).
+    judge_faithful_version: str = "faithful-v2"
 
     # Evaluation (Part 3)
     qasper_splits: list[str] = ["test", "dev"]

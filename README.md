@@ -33,7 +33,7 @@ flowchart LR
 | 1 | [Data ingestion](docs/parts/01-ingest.md): arXiv API, HTML/PDF parsing, DVC | ✅ |
 | 2 | [Chunking & hybrid search](docs/parts/02-chunk-index.md): Qdrant + BM25, RRF | ✅ |
 | 3 | [Evaluation dataset](docs/parts/03-eval-dataset.md): QASPER + LLM-written synthetic questions (4,205), split by paper, retrieval metrics with bootstrap CIs, first baseline | ✅ |
-| 4 | Baseline RAG pipeline + metrics in MLflow | ⬜ |
+| 4 | [Baseline RAG pipeline](docs/parts/04-rag-baseline.md): dense top-5 + qwen2.5:7b with `[n]` citations; answer quality vs oracle context (strict correctness 0.445 vs 0.625 with `correct-v2`, gap +0.180 [0.111, 0.246]; 0.600 vs 0.720 with the lenient `correct-v1`; retrieval is the lever), judge audit (`correct-v1` failed the pre-set 24/30 bar, `correct-v2` passed narrowly; audit labels are 29/30 by Claude, faithfulness judge not audited), faithfulness-judge bug found in review and fixed, null prompt-tuning result under a pre-registered protocol; runs logged to MLflow | ✅ |
 | 5 | Fine-tune the embedding model | ⬜ |
 | 6 | Fine-tune a reranker *(stretch)* | ⬜ |
 | 7 | Serving: FastAPI, Docker Compose, UI | ⬜ |
@@ -61,7 +61,7 @@ they fit together.
 
 ```bash
 make install            # uv sync --extra ml + pre-commit hooks
-cp .env.example .env    # add a free Groq API key
+cp .env.example .env    # defaults use local Ollama: ollama pull qwen2.5:7b llama3.1:8b (Groq key optional)
 uv run paperpilot info  # show active config
 make check              # lint + typecheck + tests
 uv run dvc repro        # rebuild the pipeline: ingest -> chunk -> index
