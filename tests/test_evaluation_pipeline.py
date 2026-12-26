@@ -109,6 +109,7 @@ def settings(tmp_path: Path) -> Settings:
         _env_file=None,
         data_dir=tmp_path / "data",
         metrics_dir=tmp_path / "metrics",
+        qdrant_location=str(tmp_path / "data" / "index" / "qdrant"),  # not the repo's index
         mlflow_tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}",
         synth_passages_per_paper={"train": 8, "val": 4, "test": 4},
     )
@@ -674,6 +675,126 @@ def test_run_retrieval_aggregates(settings: Settings, monkeypatch: pytest.Monkey
         == stats["chunks_digest"]
         == pipeline._sha256([settings.chunks_path])
     )
+
+
+def test_run_retrieval_writes_rankings(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    write_val(settings)
+    write_digest(settings, "index", pipeline._sha256([settings.chunks_path]))
+    monkeypatch.setattr(
+        "paperpilot.indexing.pipeline.load_retriever", lambda settings: FakeRetriever()
+    )
+    fake = FakeMlflow()
+
+    @contextmanager
+    def fake_run(settings: Settings, experiment: str, run_name: str) -> Iterator[FakeMlflow]:
+        yield fake
+
+    monkeypatch.setattr(pipeline, "mlflow_run", fake_run)
+    stats = pipeline.run_retrieval(settings, "val", ("dense", "bm25"))
+    assert stats["retriever"] == "base"
+    path = settings.eval_dir / "rankings" / "val-base.jsonl"
+    rows = [json.loads(line) for line in path.open()]
+    assert [r["query_id"] for r in rows] == ["1", "2", "3"]
+    assert rows[0]["source"] == "qasper" and rows[0]["paper_id"] == "A"
+    assert rows[0]["modes"]["dense"]["ranked"] == ["A#0", "A#1", "A#2"]
+    assert rows[0]["modes"]["bm25"]["scores"]["mrr@10"] == 0.5
+    assert set(rows[2]["modes"]["dense"]["scores"]) == set(pipeline.METRICS)
+    assert str(path) in fake.artifacts
+
+
+def test_fine_tuned_retrieval_never_writes_the_dvc_metric(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_val(settings)
+    write_digest(settings, "index", pipeline._sha256([settings.chunks_path]))
+    manifest = settings.data_dir / "index_runs" / "ft-v1" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        json.dumps({"chunks_digest": pipeline._sha256([settings.chunks_path]), "model_digest": "d"})
+    )
+    seen: list[str] = []
+
+    def load(s: Settings) -> FakeRetriever:
+        seen.append(s.retriever)
+        return FakeRetriever()
+
+    monkeypatch.setattr("paperpilot.indexing.pipeline.load_retriever", load)
+    fake = FakeMlflow()
+
+    @contextmanager
+    def fake_run(settings: Settings, experiment: str, run_name: str) -> Iterator[FakeMlflow]:
+        assert run_name.endswith("-ret_ft-v1")
+        yield fake
+
+    monkeypatch.setattr(pipeline, "mlflow_run", fake_run)
+    stats = pipeline.run_retrieval(settings, "val", ("dense",), retriever="ft-v1")
+    assert seen == ["ft-v1"]
+    assert not (settings.metrics_dir / "eval_retrieval.json").exists()
+    saved = settings.metrics_dir / "embedder" / "eval-val-ft-v1.json"
+    assert json.loads(saved.read_text()) == stats
+    assert stats["retriever"] == "ft-v1" and stats["model_digest"] == "d"
+    assert (settings.eval_dir / "rankings" / "val-ft-v1.jsonl").exists()
+    assert not (settings.eval_dir / "rankings" / "val-base.jsonl").exists()
+    assert fake.params["retriever"] == "ft-v1" and fake.tags["model_digest"] == "d"
+
+
+def test_base_test_run_never_overwrites_the_val_metric(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_val(settings)
+    write_digest(settings, "index", pipeline._sha256([settings.chunks_path]))
+    test_path = pipeline.split_path(settings, "test")
+    test_path.write_text(pipeline.split_path(settings, "val").read_text())
+    val_metric = settings.metrics_dir / "eval_retrieval.json"
+    val_metric.write_text('{"split": "val"}')
+    monkeypatch.setattr(
+        "paperpilot.indexing.pipeline.load_retriever", lambda settings: FakeRetriever()
+    )
+
+    @contextmanager
+    def fake_run(settings: Settings, experiment: str, run_name: str) -> Iterator[FakeMlflow]:
+        yield FakeMlflow()
+
+    monkeypatch.setattr(pipeline, "mlflow_run", fake_run)
+    with pytest.raises(ValueError, match="final"):
+        pipeline.run_retrieval(settings, "test", ("dense",))
+    stats = pipeline.run_retrieval(settings, "test", ("dense",), final=True)
+    assert json.loads(val_metric.read_text()) == {"split": "val"}
+    saved = settings.metrics_dir / "final_test-base.json"
+    assert json.loads(saved.read_text()) == stats
+    assert (settings.eval_dir / "rankings" / "test-base.jsonl").exists()
+
+
+def test_retrieval_metrics_names() -> None:
+    assert pipeline.retrieval_metrics_name("val", "base") == "eval_retrieval"
+    assert pipeline.retrieval_metrics_name("train", "base") == "eval_retrieval-train"
+    assert pipeline.retrieval_metrics_name("test", "base") == "final_test-base"
+    assert pipeline.retrieval_metrics_name("test", "ft-v1") == "final_test-ft-v1"
+    assert pipeline.retrieval_metrics_name("val", "ft-v1") == "embedder/eval-val-ft-v1"
+
+
+def test_eval_retrieval_test_split_needs_final(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+
+    def fake_run_retrieval(
+        s: Settings, split: str, modes: Any, final: bool = False
+    ) -> dict[str, Any]:
+        assert final == (split == "test")
+        calls.append((split, s.retriever))
+        return {"modes": {}, "queries": 0, "retriever": s.retriever}
+
+    monkeypatch.setattr(pipeline, "run_retrieval", fake_run_retrieval)
+    runner = CliRunner()
+    refused = runner.invoke(app, ["eval", "retrieval", "--split", "test"])
+    assert refused.exit_code != 0 and "--final" in refused.output and not calls
+    ok = runner.invoke(app, ["eval", "retrieval", "--split", "test", "--final"])
+    assert ok.exit_code == 0, ok.output
+    ok = runner.invoke(app, ["eval", "retrieval", "--retriever", "ft-v1"])
+    assert ok.exit_code == 0, ok.output
+    assert calls == [("test", "base"), ("val", "ft-v1")]
 
 
 def test_run_retrieval_fails_if_positives_are_not_indexed(

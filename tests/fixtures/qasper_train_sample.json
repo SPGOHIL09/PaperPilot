@@ -1,0 +1,89 @@
+{
+  "2001.00001": {
+    "title": "Placeholder Removal for Neural Retrieval",
+    "abstract": "We study dense retrieval of scientific passages BIBREF0.",
+    "full_text": [
+      {
+        "section_name": "Introduction",
+        "paragraphs": [
+          "Dense retrievers map queries and passages to vectors BIBREF1, BIBREF2. They are trained with contrastive losses."
+        ]
+      },
+      {
+        "section_name": "Method ::: Hard Negatives",
+        "paragraphs": [
+          "We mine hard negatives with BM25 and score them with a cross encoder where INLINEFORM0 is the margin.",
+          "Table TABREF5 lists the hyperparameters."
+        ]
+      },
+      {
+        "section_name": "Results",
+        "paragraphs": [
+          "Our retriever improves recall at ten by four points over the baseline on all datasets."
+        ]
+      }
+    ],
+    "qas": [
+      {
+        "question": "how are negatives mined?",
+        "question_id": "q-mapped",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": ["BM25"],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [],
+              "highlighted_evidence": ["We mine hard negatives with BM25 and score them with a cross encoder where INLINEFORM0 is the margin."]
+            }
+          }
+        ]
+      },
+      {
+        "question": "what is the training budget?",
+        "question_id": "q-unmapped",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": false,
+              "extractive_spans": ["two days"],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [],
+              "highlighted_evidence": ["Training takes two days on eight graphics cards in our lab setup."]
+            }
+          }
+        ]
+      },
+      {
+        "question": "is the code released?",
+        "question_id": "q-unanswerable",
+        "answers": [
+          {
+            "answer": {
+              "unanswerable": true,
+              "extractive_spans": [],
+              "yes_no": null,
+              "free_form_answer": "",
+              "evidence": [],
+              "highlighted_evidence": []
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "2001.00002": {
+    "title": "A Paper Already In The Corpus By Id",
+    "abstract": "Abstract.",
+    "full_text": [{"section_name": "Introduction", "paragraphs": ["Some text here."]}],
+    "qas": []
+  },
+  "2001.00003": {
+    "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+    "abstract": "Abstract.",
+    "full_text": [{"section_name": "Introduction", "paragraphs": ["Some text here."]}],
+    "qas": []
+  }
+}

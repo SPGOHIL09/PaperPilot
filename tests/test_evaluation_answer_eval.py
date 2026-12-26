@@ -102,6 +102,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
         data_dir=tmp_path / "data",
         metrics_dir=tmp_path / "metrics",
         rag_dir=tmp_path / "data" / "rag",
+        qdrant_location=str(tmp_path / "data" / "index" / "qdrant"),  # not the repo's index
         mlflow_tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}",
     )
     rows = [
@@ -312,10 +313,11 @@ def test_dvc_stage_command_is_the_default_run(
 ) -> None:
     args = _dvc_args()
     for flag in ("--split", "--sample", "--k", "--mode", "--prompt-version", "--judge-version",
-                 "--faithful-version"):  # fmt: skip
+                 "--faithful-version", "--retriever"):  # fmt: skip
         assert flag in args  # every default pinned, so a changed setting cannot move the stage
     assert args[args.index("--faithful-version") + 1] == answer_eval.DEFAULT_RUN.faithful_version
     assert args[args.index("--judge-version") + 1] == answer_eval.DEFAULT_RUN.correct_version
+    assert args[args.index("--retriever") + 1] == answer_eval.DEFAULT_RUN.retriever == "base"
     monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
     monkeypatch.setattr(
         "paperpilot.rag.pipeline.load_rag",
@@ -341,6 +343,7 @@ def test_settings_defaults_are_the_default_run() -> None:
     assert fields["rag_prompt_version"].default == default.prompt_version
     assert fields["top_k"].default == default.k
     assert fields["rag_search_mode"].default == default.mode
+    assert fields["retriever"].default == default.retriever
 
 
 @pytest.mark.parametrize(
@@ -353,6 +356,7 @@ def test_settings_defaults_are_the_default_run() -> None:
         ({"correct_version": "correct-v1"}, "-correct-v1"),
         ({"llm_model": "groq/llama-3.3-70b-versatile"}, "-gen_groq_llama-3.3-70b-versatile"),
         ({"judge_model": "ollama_chat/qwen2.5:7b"}, "-judge_ollama_chat_qwen2.5_7b"),
+        ({"retriever": "ft-v1"}, "-ret_ft-v1"),
     ],
 )
 def test_only_the_default_run_is_default(change: dict[str, Any], suffix: str | None) -> None:
@@ -368,6 +372,47 @@ def test_only_the_default_run_is_default(change: dict[str, Any], suffix: str | N
         assert name == "test-baseline-rag-v1-k5-dense"
     else:
         assert name == "val-baseline-rag-v1-k5-dense" + suffix
+
+
+def test_fine_tuned_retriever_never_writes_the_dvc_outputs(
+    settings: Settings, fake_mlflow: dict[str, Any]
+) -> None:
+    manifest = settings.index_runs_dir / "ft-v1" / "manifest.json"
+    manifest.parent.mkdir(parents=True)
+    digest = pipeline._sha256([settings.chunks_path])
+    manifest.write_text(json.dumps({"chunks_digest": digest, "model_digest": "abc"}))
+    ft = settings.model_copy(update={"retriever": "ft-v1"})
+    # Every other field is the default run's: only the retriever differs.
+    stats = answer_eval.run_answer_eval(ft, "val", rag=rag(ft), judge_llm=FakeJudge())
+    assert stats["run"] == "val-baseline-rag-v1-k5-dense-ret_ft-v1"
+    assert stats["retriever"] == "ft-v1" and stats["model_digest"] == "abc"
+    assert not (settings.metrics_dir / "eval_answers.json").exists()
+    assert not (settings.rag_dir / "answers_val.jsonl").exists()
+    out = settings.rag_dir / "runs" / stats["run"]
+    assert (out / "metrics.json").exists() and (out / "answers.jsonl").exists()
+    assert fake_mlflow["params"]["retriever"] == "ft-v1" and fake_mlflow["model_digest"] == "abc"
+
+    base = answer_eval.run_answer_eval(settings, "val", rag=rag(settings), judge_llm=FakeJudge())
+    assert base["retriever"] == "base" and base["model_digest"] is None  # legacy: no manifest
+    assert (settings.metrics_dir / "eval_answers.json").exists()
+
+
+def test_eval_answers_cli_test_split_needs_final(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+
+    def fake_load_rag(s: Settings, **kw: Any) -> RagPipeline:
+        seen.append(s.retriever)
+        return rag(s)
+
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+    monkeypatch.setattr("paperpilot.rag.pipeline.load_rag", fake_load_rag)
+    runner = CliRunner()
+    refused = runner.invoke(app, ["eval", "answers", "--split", "test"])
+    assert refused.exit_code != 0 and "--final" in refused.output and not seen
+    bad = runner.invoke(app, ["eval", "answers", "--retriever", "Not Valid"])
+    assert bad.exit_code != 0 and "invalid retriever name" in bad.output and not seen
 
 
 # ---------- metric fixes ----------

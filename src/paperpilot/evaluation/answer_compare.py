@@ -11,6 +11,7 @@
 - Both runs must be judged alike: `check_comparable` reads each run's metrics (`metrics.json` in
   the run dir; `metrics/eval_answers.json` for the default run) and refuses runs whose judge
   model or judge prompt versions differ; a different generator model is only warned about.
+  The retriever of each run (Part 5) is reported, not checked: comparing them is the point.
 - `dump_blind_pairs` writes the questions whose answers differ with the two answers in random
   order and no run names, for a blind human audit; the key goes to a separate file.
 """
@@ -102,6 +103,14 @@ def _run_setup(meta: dict[str, Any]) -> dict[str, Any]:
         "faithful_prompt_version": versions.get("faithful"),
         "llm_model": meta.get("llm_model"),
     }
+
+
+def run_retriever(meta: dict[str, Any] | None) -> str | None:
+    """The retriever a run used; runs from before Part 5 had only the base one. None: unknown
+    (no metrics file)."""
+    if meta is None:
+        return None
+    return cast(str, meta.get("retriever", "base"))
 
 
 JUDGE_FIELDS = ("judge_model", "correct_prompt_version", "faithful_prompt_version")

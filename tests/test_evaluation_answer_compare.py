@@ -238,6 +238,26 @@ def test_compare_answers_cli_refuses_different_judges(
     assert "WARNING" in allowed.stderr and "faithful_prompt_version" in allowed.stderr
 
 
+def test_compare_answers_reports_retrievers_and_writes_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, b = runs()
+    for name, rows, metrics in (("a", a, meta()), ("b", b, meta(retriever="ft-v1"))):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "answers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        (tmp_path / name / "metrics.json").write_text(json.dumps(metrics))
+    settings = Settings(_env_file=None, rag_dir=tmp_path / "rag")
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+    out = tmp_path / "cmp" / "result.json"
+    args = ["eval", "compare-answers", str(tmp_path / "a"), str(tmp_path / "b"), "--out", str(out)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "retriever: A=base, B=ft-v1" in result.stdout  # A predates Part 5: base
+    saved = json.loads(out.read_text())
+    assert saved["retriever"] == {"a": "base", "b": "ft-v1"}
+    assert "correctness_strict" in saved["primary"] and "guardrails" in saved
+
+
 def test_compare_answers_cli_reports_value_errors_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

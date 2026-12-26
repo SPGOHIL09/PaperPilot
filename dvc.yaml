@@ -31,15 +31,17 @@ stages:
           cache: false
 
   index:
-    cmd: uv run --extra ml paperpilot index
+    cmd: uv run --extra ml paperpilot index --retriever base
     deps:
       - data/processed/chunks.jsonl
+      - src/paperpilot/indexing/pipeline.py
+      - src/paperpilot/indexing/retrievers.py  # writes data/index/manifest.json
       - src/paperpilot/indexing/embed.py
       - src/paperpilot/indexing/store.py
       - src/paperpilot/indexing/bm25.py
       - src/paperpilot/config.py
     outs:
-      - data/index  # Qdrant (embedded) + BM25: versioned, so `dvc checkout` restores an index
+      - data/index  # Qdrant (embedded) + BM25 + manifest.json: `dvc checkout` restores an index
     metrics:
       - metrics/index.json:
           cache: false
@@ -126,8 +128,128 @@ stages:
       - metrics/eval_dataset.json:
           cache: false
 
+  # Part 5: embedder training examples (train split + QASPER train only; never val/test).
+  # The pool-vector cache data/train/embedder/mining/ is not an output: DVC would delete it.
+  embedder_data:
+    cmd: uv run --extra ml paperpilot embedder data
+    deps:
+      - data/eval/train.jsonl
+      - data/processed/chunks.jsonl
+      - data/processed/papers.jsonl
+      - data/external/qasper/qasper-train-v0.3.json
+      - data/external/qasper/paper_ids.txt
+      - src/paperpilot/training/data.py
+      - src/paperpilot/training/pipeline.py
+      - src/paperpilot/training/negatives.py
+      - src/paperpilot/training/qasper_train.py
+      - src/paperpilot/training/schema.py
+      - src/paperpilot/evaluation/align.py
+      - src/paperpilot/evaluation/qasper.py
+      - src/paperpilot/evaluation/splits.py
+      - src/paperpilot/indexing/chunker.py
+      - src/paperpilot/config.py
+    outs:
+      - data/train/embedder/examples.jsonl
+      - data/train/embedder/qasper_train_chunks.jsonl
+    metrics:
+      - metrics/embedder_data.json:
+          cache: false
+
+  # Part 5: one train -> index -> val eval chain per config. The `config` lists must equal the
+  # keys of training/configs.py EMBEDDER_CONFIGS (tests/test_training_trainer.py checks it).
+  # Stage names are e.g. `train_embedder@syn-hn`: `uv run dvc repro train_embedder@syn-hn`.
+  # Training reads data/eval/val.jsonl for its learning-curve monitor only (never selection).
+  train_embedder:
+    matrix:
+      config: [syn-inb, syn-hn, qtr-hn, mix-hn]
+    cmd: uv run --extra ml paperpilot embedder train --config ${item.config}
+    deps:
+      - data/train/embedder/examples.jsonl
+      - data/train/embedder/qasper_train_chunks.jsonl  # monitor: chunks of QASPER-train papers
+      - data/eval/val.jsonl  # monitor only
+      - data/processed/chunks.jsonl  # monitor: chunks of the monitored papers
+      - src/paperpilot/training/trainer.py
+      - src/paperpilot/training/pipeline.py
+      - src/paperpilot/training/configs.py
+      - src/paperpilot/training/data.py  # rows_for_config
+      - src/paperpilot/config.py
+    outs:
+      - models/embedder/${item.config}
+    metrics:
+      - metrics/embedder/train-${item.config}.json:
+          cache: false
+
+  index_embedder:
+    matrix:
+      config: [syn-inb, syn-hn, qtr-hn, mix-hn]
+    cmd: uv run --extra ml paperpilot index --retriever ${item.config}
+    deps:
+      - models/embedder/${item.config}
+      - data/processed/chunks.jsonl
+      - src/paperpilot/indexing/pipeline.py
+      - src/paperpilot/indexing/retrievers.py
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/store.py
+      - src/paperpilot/config.py
+    outs:
+      - data/index_runs/${item.config}:
+          cache: false  # rebuilt from the model in minutes; not worth a copy in the DVC cache
+    metrics:
+      - metrics/embedder/index-${item.config}.json:
+          cache: false
+
+  eval_embedder:
+    matrix:
+      config: [syn-inb, syn-hn, qtr-hn, mix-hn]
+    cmd: >-
+      uv run --extra ml paperpilot eval retrieval --split val --mode all
+      --retriever ${item.config}
+    deps:
+      - data/eval/val.jsonl
+      - data/index_runs/${item.config}
+      - data/index  # the shared base BM25 index (bm25 and hybrid modes)
+      - data/processed/chunks.jsonl
+      - metrics/index.json
+      - metrics/eval_dataset.json
+      - src/paperpilot/evaluation/metrics.py
+      - src/paperpilot/evaluation/align.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/indexing/pipeline.py
+      - src/paperpilot/indexing/search.py
+      - src/paperpilot/indexing/store.py
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/bm25.py
+      - src/paperpilot/indexing/retrievers.py
+      - src/paperpilot/config.py
+    outs:
+      - data/eval/rankings/val-${item.config}.jsonl
+    metrics:
+      - metrics/embedder/eval-val-${item.config}.json:
+          cache: false
+
+  # Part 5: pick the embedder on val by the pre-registered protocol in training/select.py and
+  # register the winner in MLflow. Depends on the eval_embedder@<name> and eval_retrieval
+  # outputs. The optional bge-base reference (data/eval/rankings/val-bge-base.jsonl) is read
+  # when present but is not a dependency. The test split is scored afterwards, once, by
+  # `paperpilot embedder final --candidate <winner>` (not a stage).
+  select_embedder:
+    cmd: uv run --extra ml paperpilot embedder select
+    deps:
+      - data/eval/rankings/val-base.jsonl
+      - data/eval/rankings/val-syn-inb.jsonl
+      - data/eval/rankings/val-syn-hn.jsonl
+      - data/eval/rankings/val-qtr-hn.jsonl
+      - data/eval/rankings/val-mix-hn.jsonl
+      - src/paperpilot/training/select.py
+      - src/paperpilot/training/pipeline.py
+    metrics:
+      - metrics/embedder_selection.json:
+          cache: false
+
   eval_retrieval:
-    cmd: uv run --extra ml paperpilot eval retrieval --split val --mode all
+    # Fine-tuned retrievers (Part 5) are the eval_embedder@<name> stages: they write
+    # metrics/embedder/ and data/eval/rankings/val-<name>.jsonl, never this stage's outputs.
+    cmd: uv run --extra ml paperpilot eval retrieval --split val --mode all --retriever base
     deps:
       - data/eval/val.jsonl
       - data/index
@@ -142,7 +264,10 @@ stages:
       - src/paperpilot/indexing/store.py
       - src/paperpilot/indexing/embed.py
       - src/paperpilot/indexing/bm25.py
+      - src/paperpilot/indexing/retrievers.py
       - src/paperpilot/config.py
+    outs:
+      - data/eval/rankings/val-base.jsonl  # per-query rankings, for paired retriever comparisons
     metrics:
       - metrics/eval_retrieval.json:
           cache: false
@@ -156,6 +281,7 @@ stages:
     cmd: >-
       uv run --extra ml paperpilot eval answers --split val --sample 200 --k 5 --mode dense
       --prompt-version rag-v1 --judge-version correct-v2 --faithful-version faithful-v2
+      --retriever base
     deps:
       - data/eval/val.jsonl
       - data/index
@@ -175,6 +301,7 @@ stages:
       - src/paperpilot/indexing/pipeline.py
       - src/paperpilot/indexing/embed.py
       - src/paperpilot/indexing/schema.py
+      - src/paperpilot/indexing/retrievers.py
       - src/paperpilot/config.py
       - src/paperpilot/cli.py
     outs:
@@ -184,3 +311,10 @@ stages:
     metrics:
       - metrics/eval_answers.json:
           cache: false
+
+# Written by commands that are not stages (test-split and answer runs), tracked for
+# `dvc metrics show`.
+metrics:
+  - metrics/final_test_retrieval.json
+  - metrics/final_test_answers.json
+  - metrics/embedder_answers_val.json
