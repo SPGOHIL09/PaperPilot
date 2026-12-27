@@ -281,7 +281,7 @@ stages:
     cmd: >-
       uv run --extra ml paperpilot eval answers --split val --sample 200 --k 5 --mode dense
       --prompt-version rag-v1 --judge-version correct-v2 --faithful-version faithful-v2
-      --retriever base
+      --retriever base --reranker none
     deps:
       - data/eval/val.jsonl
       - data/index
@@ -304,12 +304,189 @@ stages:
       - src/paperpilot/indexing/retrievers.py
       - src/paperpilot/config.py
       - src/paperpilot/cli.py
+      - src/paperpilot/reranking/names.py  # --reranker none: the default run never reranks
     outs:
       - data/rag/llm_cache:
           persist: true  # generator + judge replies: keep them between runs
       - data/rag/answers_val.jsonl
     metrics:
       - metrics/eval_answers.json:
+          cache: false
+
+  # Part 6: off-the-shelf rerankers, downloaded at the revisions pinned in reranking/names.py
+  # (HUB_RERANKERS; tests/test_reranking_evaluate.py checks the list). Every pipeline command
+  # uses models/reranker/<name> only; its digest is the sha256 of model.safetensors.
+  fetch_reranker:
+    matrix:
+      name: [ms-minilm, bge-rr-base]
+    cmd: uv run --extra ml paperpilot reranker fetch ${item.name}
+    deps:
+      - src/paperpilot/reranking/names.py
+      - src/paperpilot/reranking/fetch.py
+    outs:
+      - models/reranker/${item.name}:
+          cache: false  # re-downloadable at the pinned revision; not worth a DVC cache copy
+    metrics:
+      - metrics/reranker/fetch-${item.name}.json:
+          cache: false
+
+  # Part 6: stage-1 dense candidates on val (and the `none` rows and Part 5's bi-encoder views
+  # of that stage 1). `index` is the stage-1 dense index; data/index also holds the base BM25
+  # index every retriever loads. Stage names: rerank_candidates@base, rerank_candidates@qtr-hn.
+  rerank_candidates:
+    foreach:
+      base:
+        index: metrics/index.json  # the base dense index is data/index (below)
+      qtr-hn:
+        index: data/index_runs/qtr-hn
+    do:
+      cmd: uv run --extra ml paperpilot reranker candidates --split val --stage1 ${key}
+      deps:
+        - data/eval/val.jsonl
+        - data/eval/rankings/val-${key}.jsonl  # agreement check; stage 1 of the two-stage view
+        - data/index
+        - ${item.index}
+        - data/processed/chunks.jsonl
+        - metrics/eval_dataset.json
+        - src/paperpilot/reranking/evaluate.py
+        - src/paperpilot/reranking/schema.py
+        - src/paperpilot/training/views.py
+        - src/paperpilot/evaluation/metrics.py
+        - src/paperpilot/evaluation/pipeline.py
+        - src/paperpilot/indexing/pipeline.py
+        - src/paperpilot/indexing/search.py
+        - src/paperpilot/indexing/store.py
+        - src/paperpilot/indexing/embed.py
+        - src/paperpilot/indexing/retrievers.py
+        - src/paperpilot/config.py
+      outs:
+        - data/rerank/val/${key}/candidates.jsonl
+        - data/rerank/val/${key}/none.jsonl
+        - data/rerank/val/${key}/val-${key}-rawq.jsonl
+        - data/rerank/val/${key}/val-${key}-twostage.jsonl
+      metrics:
+        - metrics/reranker/val/${key}/candidates.json:
+            cache: false
+
+  # Part 6: each reranker on each stage 1's val candidates. The `reranker` list must equal
+  # reranking/configs.py GRID (cheapest first; tests/test_reranking_train.py checks it).
+  # Stage names are e.g. eval_reranker@base-ms-minilm.
+  eval_reranker:
+    matrix:
+      stage1: [base, qtr-hn]
+      reranker: [ms-minilm, ft-minilm, bge-rr-base]
+    cmd: >-
+      uv run --extra ml paperpilot reranker eval --split val --stage1 ${item.stage1}
+      --reranker ${item.reranker}
+    deps:
+      - data/eval/val.jsonl
+      - data/processed/chunks.jsonl
+      - data/rerank/val/${item.stage1}/candidates.jsonl
+      - data/rerank/val/${item.stage1}/none.jsonl
+      - data/rerank/val/${item.stage1}/val-${item.stage1}-twostage.jsonl
+      - metrics/reranker/val/${item.stage1}/candidates.json  # chunks digest of the candidates
+      - models/reranker/${item.reranker}
+      - src/paperpilot/reranking/evaluate.py
+      - src/paperpilot/reranking/model.py
+      - src/paperpilot/reranking/names.py
+      - src/paperpilot/reranking/search.py
+      - src/paperpilot/reranking/schema.py
+      - src/paperpilot/training/select.py
+      - src/paperpilot/evaluation/metrics.py
+      - src/paperpilot/evaluation/pipeline.py
+      - src/paperpilot/evaluation/qasper.py  # strip_paper_suffix (raw-question view)
+      - src/paperpilot/config.py
+    outs:
+      - data/rerank/val/${item.stage1}/${item.reranker}.jsonl
+      - data/rerank/val/${item.stage1}/${item.reranker}-rawq.jsonl
+      - data/rerank/val/${item.stage1}/${item.reranker}-d20.jsonl
+    metrics:
+      - metrics/reranker/val/${item.stage1}/${item.reranker}.json:
+          cache: false
+
+  # Part 6: ft-minilm training data from QASPER train only (never val/test). It rebuilds the
+  # QASPER-train chunks and checks them against Part 5's (file and recorded pool digest), and
+  # reuses Part 5's pool-vector cache in data/train/embedder/mining/ read-only.
+  reranker_data:
+    cmd: uv run --extra ml paperpilot reranker data
+    deps:
+      - data/processed/chunks.jsonl
+      - data/processed/papers.jsonl
+      - data/external/qasper/qasper-train-v0.3.json
+      - data/external/qasper/paper_ids.txt
+      - data/train/embedder/qasper_train_chunks.jsonl  # Part 5 consistency check
+      - metrics/embedder_data.json  # Part 5's pool digest
+      - src/paperpilot/reranking/data.py
+      - src/paperpilot/reranking/schema.py
+      - src/paperpilot/training/data.py
+      - src/paperpilot/training/negatives.py
+      - src/paperpilot/training/qasper_train.py
+      - src/paperpilot/evaluation/align.py
+      - src/paperpilot/evaluation/qasper.py
+      - src/paperpilot/evaluation/splits.py
+      - src/paperpilot/indexing/chunker.py
+      - src/paperpilot/config.py
+    outs:
+      - data/train/reranker/examples.jsonl
+      - data/train/reranker/dev.jsonl
+    metrics:
+      - metrics/reranker_data.json:
+          cache: false
+
+  # Part 6: fine-tune a reranker (the `config` list must equal reranking/configs.py
+  # RERANKER_CONFIGS; tests/test_reranking_train.py checks it). Reads the training and dev
+  # examples only, never val or test. `reranker train --seed N` (the seed-spread retrain,
+  # report-only) is not a stage. Stage name: train_reranker@ft-minilm.
+  train_reranker:
+    matrix:
+      config: [ft-minilm]
+    cmd: uv run --extra ml paperpilot reranker train --config ${item.config}
+    deps:
+      - data/train/reranker/examples.jsonl
+      - data/train/reranker/dev.jsonl
+      - metrics/reranker_data.json  # digests of the two files above, checked before training
+      - models/reranker/ms-minilm  # the base model
+      - src/paperpilot/reranking/trainer.py
+      - src/paperpilot/reranking/configs.py
+      - src/paperpilot/reranking/data.py  # read_examples, paths
+      - src/paperpilot/reranking/names.py
+      - src/paperpilot/reranking/schema.py
+      - src/paperpilot/config.py
+    outs:
+      - models/reranker/${item.config}:
+          cache: false
+    metrics:
+      - metrics/reranker/train-${item.config}.json:
+          cache: false
+
+  # Part 6: pick the reranker on val by the pre-registered ship rule in reranking/select.py
+  # (on base's candidates; the reranker list is reranking/configs.py GRID) and register the
+  # winner in MLflow (alias candidate). The test split is scored afterwards, once, by
+  # `paperpilot reranker final --candidate <winner>` (not a stage).
+  select_reranker:
+    cmd: uv run --extra ml paperpilot reranker select
+    deps:
+      - data/rerank/val/base/candidates.jsonl
+      - data/rerank/val/base/none.jsonl
+      - data/rerank/val/base/ms-minilm.jsonl
+      - data/rerank/val/base/ft-minilm.jsonl
+      - data/rerank/val/base/bge-rr-base.jsonl
+      - metrics/reranker/val/base/ms-minilm.json  # latency, candidates and model digests
+      - metrics/reranker/val/base/ft-minilm.json
+      - metrics/reranker/val/base/bge-rr-base.json
+      - metrics/reranker/train-ft-minilm.json
+      - models/reranker/ms-minilm
+      - models/reranker/ft-minilm
+      - models/reranker/bge-rr-base
+      - src/paperpilot/reranking/select.py
+      - src/paperpilot/reranking/pipeline.py
+      - src/paperpilot/reranking/pyfunc.py
+      - src/paperpilot/reranking/configs.py
+      - src/paperpilot/reranking/names.py
+      - src/paperpilot/training/select.py
+      - src/paperpilot/evaluation/metrics.py
+    metrics:
+      - metrics/reranker_selection.json:
           cache: false
 
 # Written by commands that are not stages (test-split and answer runs), tracked for
@@ -321,3 +498,6 @@ metrics:
   - metrics/final_test-bge-base.json
   - metrics/final_test_answers.json
   - metrics/embedder_answers_val.json
+  - metrics/reranker/final_test.json  # Part 6: reranker final, answer runs
+  - metrics/reranker/answers_val.json
+  - metrics/reranker/final_test_answers.json

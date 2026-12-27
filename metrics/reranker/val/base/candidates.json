@@ -1,0 +1,101 @@
+{
+  "split": "val",
+  "stage1": "base",
+  "mode": "dense",
+  "queries": 1053,
+  "candidates": 50,
+  "short_lists": 0,
+  "recall": {
+    "qasper": {
+      "queries": 868,
+      "papers": 273,
+      "recall@5": {
+        "mean": 0.5138,
+        "ci_low": 0.4736,
+        "ci_high": 0.5491
+      },
+      "recall@10": {
+        "mean": 0.7189,
+        "ci_low": 0.6865,
+        "ci_high": 0.7522
+      },
+      "recall@20": {
+        "mean": 0.8594,
+        "ci_low": 0.8312,
+        "ci_high": 0.8873
+      },
+      "recall@50": {
+        "mean": 0.9516,
+        "ci_low": 0.9328,
+        "ci_high": 0.9675
+      }
+    },
+    "synthetic": {
+      "queries": 185,
+      "papers": 151,
+      "recall@5": {
+        "mean": 0.6162,
+        "ci_low": 0.5421,
+        "ci_high": 0.6853
+      },
+      "recall@10": {
+        "mean": 0.7297,
+        "ci_low": 0.6666,
+        "ci_high": 0.7915
+      },
+      "recall@20": {
+        "mean": 0.7892,
+        "ci_low": 0.7234,
+        "ci_high": 0.8462
+      },
+      "recall@50": {
+        "mean": 0.8649,
+        "ci_low": 0.8146,
+        "ci_high": 0.9135
+      }
+    },
+    "all": {
+      "queries": 1053,
+      "papers": 424,
+      "recall@5": {
+        "mean": 0.5318,
+        "ci_low": 0.4967,
+        "ci_high": 0.5647
+      },
+      "recall@10": {
+        "mean": 0.7208,
+        "ci_low": 0.6888,
+        "ci_high": 0.7493
+      },
+      "recall@20": {
+        "mean": 0.8471,
+        "ci_low": 0.8204,
+        "ci_high": 0.8711
+      },
+      "recall@50": {
+        "mean": 0.9364,
+        "ci_low": 0.9188,
+        "ci_high": 0.9522
+      }
+    }
+  },
+  "note": "recall@k = hit rate: any positive among the top k stage-1 candidates",
+  "agreement": {
+    "queries": 1053,
+    "agree": 1053,
+    "share": 1.0,
+    "min": 0.99
+  },
+  "stage1_model_digest": null,
+  "digests": {
+    "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+    "split": "c9f65881ee315f324481ddc218ab006ffcdf71a98d9448ed0e32bd3f3af12b0e",
+    "stage1_rankings": "63f72693625ebe590dabe97b3659796b375988ba1ec26f357c2bc403ccbcd7dd",
+    "candidates": "6cc145fd204a89c2aa812e86813d035244dc23caa601542eece804e59fc98001",
+    "none": "08c30edf32877c345bf3b72903e69ff767f0788bc44410ca29a02d36f05f8d6b",
+    "bi_encoder_views": {
+      "val-base-rawq.jsonl": "afefa549130ce3445d6f3a3e3c4eb63f2a945d6f3806b9f82bf335478e264175",
+      "val-base-twostage.jsonl": "0419ad12e2448c7f918c886ed8ddd759e6a57b753196e04f20012520a9a254ba"
+    }
+  }
+}

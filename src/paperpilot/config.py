@@ -68,7 +68,9 @@ class Settings(BaseSettings):
     rerank_batch_size: int = 64
     rerank_max_length: int = 512  # max tokens of a (query, chunk) pair
     reranker_negatives: int = 7  # negatives per positive in reranker training groups
-    reranker_dev_share: float = 0.1  # share of training queries held out for dev
+    reranker_dev_share: float = 0.1  # share of QASPER-train papers held out for dev
+    # Where `reranker data --dump-negatives N` writes the blind (query, passage) audit items.
+    reranker_audit_path: Path = Path("playground/reranker_audit.jsonl")
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).

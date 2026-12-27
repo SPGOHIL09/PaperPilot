@@ -1,0 +1,105 @@
+{
+  "examples": 1882,
+  "queries": 2092,
+  "train": {
+    "examples": 1882,
+    "papers": 747,
+    "negatives": 13174,
+    "negatives_per_query": {
+      "7": 1882
+    },
+    "mean_negatives_per_query": 7.0,
+    "mean_survivors_per_query": 44.2365,
+    "shortfall_queries": 0,
+    "shortfall_negatives": 0,
+    "no_negative_queries": 0,
+    "same_paper_share": 0.4085,
+    "positive_in_top_k_share": 0.9554,
+    "excluded_dev_candidates": 4335,
+    "rejected": {
+      "is_positive": 2359,
+      "adjacent_to_positive": 3471,
+      "evidence_coverage": 64,
+      "contains_short_answer": 618,
+      "too_similar": 0
+    }
+  },
+  "dev": {
+    "examples": 210,
+    "papers": 75,
+    "negatives": 1467,
+    "negatives_per_query": {
+      "4": 1,
+      "7": 209
+    },
+    "mean_negatives_per_query": 6.9857,
+    "mean_survivors_per_query": 46.1,
+    "shortfall_queries": 1,
+    "shortfall_negatives": 3,
+    "no_negative_queries": 0,
+    "same_paper_share": 0.3776,
+    "positive_in_top_k_share": 0.9619,
+    "excluded_dev_candidates": 0,
+    "rejected": {
+      "is_positive": 281,
+      "adjacent_to_positive": 415,
+      "evidence_coverage": 5,
+      "contains_short_answer": 118,
+      "too_similar": 0
+    },
+    "share": 0.1,
+    "papers_in_slice": 81,
+    "qasper_train_papers": 887
+  },
+  "qasper_train": {
+    "papers_kept": 887,
+    "excluded_in_corpus": 1,
+    "unmapped": 9,
+    "queries": 2092,
+    "chunks": 24377
+  },
+  "train_pool": {
+    "chunks": 167135,
+    "corpus_chunks": 142758,
+    "qasper_train_chunks": 24377,
+    "corpus_papers": 1382
+  },
+  "mining": {
+    "model": "BAAI/bge-small-en-v1.5",
+    "device": "mps",
+    "top_k": 50,
+    "margin": "off",
+    "rules": [
+      "is_positive",
+      "adjacent_to_positive",
+      "evidence_coverage",
+      "contains_short_answer"
+    ],
+    "skip_neighbours": 1,
+    "answer_max_words": 6,
+    "coverage_threshold": 0.3,
+    "negatives_per_query": 7,
+    "seed": 13,
+    "pool_cache": "hit",
+    "pool_cache_key": "5313fb60302b5328"
+  },
+  "part5_match": {
+    "qasper_train_chunks": true,
+    "pool": true
+  },
+  "digests": {
+    "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+    "qasper_train": "9458bfe76074a8fa8d1685af02bcc73537aa6d338ad20591dfaff1946bc88bf4",
+    "qasper_train_chunks": "fdafc5d3efa5d3f08025fede4ef3b6e81fff2659b6af2003fe604fdad768dee5",
+    "pool": "46400fccd1f58bc9716c56c4c8520fe23a8ce4cb13753586a9a6fafe126cd96f",
+    "mining_model": "BAAI/bge-small-en-v1.5@unpinned",
+    "examples": "cc7c891a9ddc66c562ed48eca994f508289492b05bce2339efb49de1d7577f7f",
+    "dev": "979c6c5cce7dad5175bec05764fd3c7b11db65778446fd0e3ac5de803634df05"
+  },
+  "leakage": {
+    "val_test_paper_ids_in_examples": 0,
+    "non_train_papers": 0,
+    "dev_papers_in_train_examples": 0,
+    "checked": true
+  }
+}

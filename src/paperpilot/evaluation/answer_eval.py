@@ -18,9 +18,9 @@ overfit the numbers it is judged on:
 - `confirm`: every question from papers not in the baseline, for one final check of a winner.
 Only the default run (`DEFAULT_RUN`: val, baseline, all 200 questions, both contexts, rag-v1,
 k=5, dense, correct-v2, faithful-v2, the default generator and judge models, the base
-retriever) writes `metrics/eval_answers.json` and `data/rag/answers_val.jsonl` (the DVC stage);
-any other run goes to `data/rag/runs/<run_name(...)>/`. Changing only a judge version reuses
-the cached generations: only that judge is called again.
+retriever, no reranker) writes `metrics/eval_answers.json` and `data/rag/answers_val.jsonl`
+(the DVC stage); any other run goes to `data/rag/runs/<run_name(...)>/`. Changing only a judge
+version reuses the cached generations: only that judge is called again.
 
 Primary metric: `correctness_strict`, the judge's score with abstentions forced to 0 (the judge
 sometimes gives credit to "I don't know."). Citation, length and hedge metrics are computed on
@@ -77,6 +77,8 @@ from paperpilot.rag import pipeline as rag_pipeline
 from paperpilot.rag.pipeline import ContextTooLongError, EmptyReplyError, RagPipeline
 from paperpilot.rag.prompt import PROMPT_VERSION
 from paperpilot.rag.schema import RagAnswer
+from paperpilot.reranking import names as reranking_names
+from paperpilot.reranking.names import NONE
 
 log = logging.getLogger(__name__)
 
@@ -139,6 +141,7 @@ class RunConfig:
     llm_model: str = DEFAULT_LLM_MODEL
     judge_model: str = DEFAULT_JUDGE_MODEL
     retriever: str = BASE  # settings.retriever: a fine-tuned embedder is never the default run
+    reranker: str = NONE  # settings.reranker: a reranked run is never the default run (Part 6)
 
 
 DEFAULT_RUN = RunConfig()
@@ -166,7 +169,7 @@ def _slug(model: str) -> str:
 def run_name(run: RunConfig) -> str:
     """`<split>-<set>-<prompt>-k<k>-<mode>`, plus whatever differs from `DEFAULT_RUN`: the judge
     versions, `n<sample>`, the contexts, `gen_<llm model>`, `judge_<judge model>` and
-    `ret_<retriever>`."""
+    `ret_<retriever>` and `rr_<reranker>`."""
     parts = [run.split, run.question_set, run.prompt_version, f"k{run.k}", run.mode]
     if run.correct_version != DEFAULT_RUN.correct_version:
         parts.append(run.correct_version)
@@ -182,6 +185,8 @@ def run_name(run: RunConfig) -> str:
         parts.append(f"judge_{_slug(run.judge_model)}")
     if run.retriever != DEFAULT_RUN.retriever:
         parts.append(f"ret_{run.retriever}")
+    if run.reranker != DEFAULT_RUN.reranker:
+        parts.append(f"rr_{run.reranker}")
     return "-".join(parts)
 
 
@@ -418,8 +423,9 @@ def run_answer_eval(
     `prompt_version` override the settings when the pipeline is loaded here; `judge_version`
     (correctness prompt) overrides `settings.judge_correct_version` and `faithful_version`
     `settings.judge_faithful_version`. The retriever is `settings.retriever` (a non-base one
-    is never the default run). `cache_only`: no LLM calls at all; generations and
-    verdicts missing from the caches are None and counted.
+    is never the default run) and the reranker `settings.reranker` (likewise, unless "none").
+    `cache_only`: no LLM calls at all; generations and verdicts missing from the caches are
+    None and counted.
     `rag` / `judge_llm` replace the real pipeline and judge (tests). The test split is held out
     for the final evaluation: it needs `final=True`.
     """
@@ -441,6 +447,7 @@ def run_answer_eval(
             f"got {faithful_prompt!r}"
         )
     retriever = check_name(settings.retriever)
+    reranker = reranking_names.check_name(settings.reranker)
     seed = settings.eval_seed
     queries = select_questions(
         read_eval_split(settings, split), question_set, BASELINE_SIZE, seed, sample
@@ -468,8 +475,10 @@ def run_answer_eval(
         llm_model=rag.model,
         judge_model=judge,
         retriever=retriever,
+        reranker=reranker,
     )
     name = run_name(run)
+    reranker_digest = reranking_names.reranker_digest(settings, reranker)
     default_run = is_default_run(run)
     positives = check_positives_indexed(cast(_ChunkLookup, rag.searcher), queries, split)
     check_positives_text(queries, positives, settings.label_fallback_coverage, split)
@@ -608,6 +617,8 @@ def run_answer_eval(
         "search_mode": rag.mode,
         "retriever": retriever,
         "model_digest": retriever_info(settings)["model_digest"],
+        "reranker": reranker,
+        "reranker_digest": reranker_digest,
         "chunks_digest": chunks_digest,
         "cache_only": cache_only,
         "retrieval_hit_rate": round(sum(hits) / len(hits), 4),
@@ -666,6 +677,7 @@ def run_answer_eval(
                 "seed": seed,
                 "retriever": retriever,
                 "embedding_model": retriever_info(settings)["embedding_model"],
+                "reranker": reranker,
                 "cache_only": cache_only,
             }
         )
@@ -674,6 +686,8 @@ def run_answer_eval(
         mlflow.set_tag("chunks_digest", chunks_digest)
         if stats["model_digest"]:
             mlflow.set_tag("model_digest", stats["model_digest"])
+        if reranker_digest:
+            mlflow.set_tag("reranker_digest", reranker_digest)
         mlflow.log_artifact(str(metrics_path))
         mlflow.log_artifact(str(rows_path))
     return stats

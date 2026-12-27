@@ -1,0 +1,263 @@
+{
+  "split": "val",
+  "stage1": "base",
+  "reranker": "bge-rr-base",
+  "queries": 1053,
+  "candidates": 50,
+  "max_length": 512,
+  "batch_size": 64,
+  "device": "mps",
+  "comparison": {
+    "qasper": {
+      "queries": 868,
+      "papers": 273,
+      "recall@5": {
+        "base": 0.5138,
+        "candidate": 0.6187,
+        "diff": 0.1048,
+        "ci_low": 0.0633,
+        "ci_high": 0.1455
+      },
+      "recall_frac@5": {
+        "base": 0.4101,
+        "candidate": 0.496,
+        "diff": 0.0859,
+        "ci_low": 0.0479,
+        "ci_high": 0.1218
+      },
+      "mrr@10": {
+        "base": 0.3245,
+        "candidate": 0.3737,
+        "diff": 0.0492,
+        "ci_low": 0.0206,
+        "ci_high": 0.0772
+      },
+      "ndcg@10": {
+        "base": 0.372,
+        "candidate": 0.4272,
+        "diff": 0.0553,
+        "ci_low": 0.0303,
+        "ci_high": 0.0796
+      }
+    },
+    "synthetic": {
+      "queries": 185,
+      "papers": 151,
+      "recall@5": {
+        "base": 0.6162,
+        "candidate": 0.8162,
+        "diff": 0.2,
+        "ci_low": 0.1381,
+        "ci_high": 0.267
+      },
+      "recall_frac@5": {
+        "base": 0.6036,
+        "candidate": 0.8036,
+        "diff": 0.2,
+        "ci_low": 0.1386,
+        "ci_high": 0.2672
+      },
+      "mrr@10": {
+        "base": 0.461,
+        "candidate": 0.7647,
+        "diff": 0.3037,
+        "ci_low": 0.2459,
+        "ci_high": 0.3642
+      },
+      "ndcg@10": {
+        "base": 0.5179,
+        "candidate": 0.777,
+        "diff": 0.259,
+        "ci_low": 0.2086,
+        "ci_high": 0.3123
+      }
+    }
+  },
+  "note": "comparison: reranker - none (stage-1 order) on the same candidates, dense",
+  "latency": {
+    "n": 1053,
+    "p50": 1.1826,
+    "p95": 1.3802,
+    "mean": 1.2015,
+    "max": 1.6436,
+    "candidates": 50
+  },
+  "latency_note": "seconds per query spent in reranker.score (all candidates of one query), after one untimed warm-up query; retrieval and chunk loading excluded",
+  "truncation": {
+    "pairs": 52650,
+    "truncated": 17,
+    "share": 0.0003,
+    "max_length": 512
+  },
+  "digests": {
+    "candidates": "6cc145fd204a89c2aa812e86813d035244dc23caa601542eece804e59fc98001",
+    "reranker": "ced967c45fd1902eb92716c9ceeca7c95a936770ea9db611f5a841b926e33fbd",
+    "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+    "split": "c9f65881ee315f324481ddc218ab006ffcdf71a98d9448ed0e32bd3f3af12b0e",
+    "rows": "5236448ab109f28d214f4f24f6973f145bca361b515d376f3d30ee724b03bb0b"
+  },
+  "report_only": {
+    "report_only": true,
+    "note": "report_only: views pre-registered in docs/parts/06-reranker.md; never read by selection, eligibility or the winner logic",
+    "raw_question": {
+      "base_is": "reranker, full query",
+      "candidate_is": "reranker, raw question",
+      "qasper": {
+        "queries": 868,
+        "papers": 273,
+        "recall@5": {
+          "base": 0.6187,
+          "candidate": 0.4078,
+          "diff": -0.2108,
+          "ci_low": -0.2505,
+          "ci_high": -0.1719
+        },
+        "recall_frac@5": {
+          "base": 0.496,
+          "candidate": 0.3189,
+          "diff": -0.1772,
+          "ci_low": -0.2109,
+          "ci_high": -0.1435
+        },
+        "mrr@10": {
+          "base": 0.3737,
+          "candidate": 0.2405,
+          "diff": -0.1333,
+          "ci_low": -0.1597,
+          "ci_high": -0.108
+        },
+        "ndcg@10": {
+          "base": 0.4272,
+          "candidate": 0.2797,
+          "diff": -0.1475,
+          "ci_low": -0.1727,
+          "ci_high": -0.1232
+        }
+      }
+    },
+    "depth_20": {
+      "base_is": "reranker, depth 50",
+      "candidate_is": "reranker, depth 20",
+      "qasper": {
+        "queries": 868,
+        "papers": 273,
+        "recall@5": {
+          "base": 0.6187,
+          "candidate": 0.6164,
+          "diff": -0.0023,
+          "ci_low": -0.0201,
+          "ci_high": 0.0154
+        },
+        "recall_frac@5": {
+          "base": 0.496,
+          "candidate": 0.4967,
+          "diff": 0.0007,
+          "ci_low": -0.0157,
+          "ci_high": 0.0172
+        },
+        "mrr@10": {
+          "base": 0.3737,
+          "candidate": 0.3759,
+          "diff": 0.0022,
+          "ci_low": -0.0071,
+          "ci_high": 0.0109
+        },
+        "ndcg@10": {
+          "base": 0.4272,
+          "candidate": 0.4203,
+          "diff": -0.0069,
+          "ci_low": -0.0174,
+          "ci_high": 0.0027
+        }
+      },
+      "synthetic": {
+        "queries": 185,
+        "papers": 151,
+        "recall@5": {
+          "base": 0.8162,
+          "candidate": 0.7568,
+          "diff": -0.0595,
+          "ci_low": -0.0968,
+          "ci_high": -0.0272
+        },
+        "recall_frac@5": {
+          "base": 0.8036,
+          "candidate": 0.7441,
+          "diff": -0.0595,
+          "ci_low": -0.0973,
+          "ci_high": -0.0269
+        },
+        "mrr@10": {
+          "base": 0.7647,
+          "candidate": 0.7171,
+          "diff": -0.0477,
+          "ci_low": -0.0829,
+          "ci_high": -0.0172
+        },
+        "ndcg@10": {
+          "base": 0.777,
+          "candidate": 0.7223,
+          "diff": -0.0547,
+          "ci_low": -0.0906,
+          "ci_high": -0.0239
+        }
+      }
+    },
+    "paper_top1": {
+      "base_is": "stage 1 (none)",
+      "candidate_is": "reranker",
+      "qasper": {
+        "queries": 868,
+        "base": 0.9643,
+        "candidate": 0.9885,
+        "diff": 0.0242,
+        "ci_low": 0.0103,
+        "ci_high": 0.0395
+      },
+      "synthetic": {
+        "queries": 185,
+        "base": 0.7892,
+        "candidate": 0.9243,
+        "diff": 0.1351,
+        "ci_low": 0.0833,
+        "ci_high": 0.1899
+      }
+    },
+    "vs_bi_encoder_two_stage": {
+      "base_is": "Part 5 bi-encoder two-stage view",
+      "candidate_is": "reranker",
+      "qasper": {
+        "queries": 868,
+        "papers": 273,
+        "recall@5": {
+          "base": 0.6728,
+          "candidate": 0.6187,
+          "diff": -0.0541,
+          "ci_low": -0.0976,
+          "ci_high": -0.0124
+        },
+        "recall_frac@5": {
+          "base": 0.5588,
+          "candidate": 0.496,
+          "diff": -0.0627,
+          "ci_low": -0.1012,
+          "ci_high": -0.0251
+        },
+        "mrr@10": {
+          "base": 0.4526,
+          "candidate": 0.3737,
+          "diff": -0.0788,
+          "ci_low": -0.1121,
+          "ci_high": -0.0463
+        },
+        "ndcg@10": {
+          "base": 0.4991,
+          "candidate": 0.4272,
+          "diff": -0.0718,
+          "ci_low": -0.1011,
+          "ci_high": -0.0434
+        }
+      }
+    }
+  }
+}

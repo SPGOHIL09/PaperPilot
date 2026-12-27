@@ -92,6 +92,26 @@ def _with_retriever(retriever: str | None) -> Settings:
     return settings.model_copy(update={"retriever": name})
 
 
+RERANKER_HELP = (
+    "Cross-encoder reranker over the retriever's candidates (Part 6): 'none', a hub name "
+    "(ms-minilm, bge-rr-base) or a fine-tuned name under models/reranker/. "
+    "Default: settings.reranker."
+)
+RerankerOption = Annotated[str | None, typer.Option(help=RERANKER_HELP)]
+
+
+def _with_reranker(settings: Settings, reranker: str | None) -> Settings:
+    """`settings` with `reranker` (validated) instead of settings.reranker."""
+    from paperpilot.reranking.names import check_name
+
+    name = reranker if reranker is not None else settings.reranker
+    try:
+        check_name(name)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--reranker") from None
+    return settings.model_copy(update={"reranker": name})
+
+
 @app.command()
 def index(retriever: RetrieverOption = None) -> None:
     """Part 2: embed the chunks into Qdrant and build the BM25 keyword index.
@@ -114,14 +134,22 @@ def search(
         str, typer.Option(help="dense (meaning), bm25 (keywords) or hybrid (both, fused).")
     ] = "hybrid",
     retriever: RetrieverOption = None,
+    reranker: RerankerOption = None,
 ) -> None:
-    """Part 2: search the indexed chunks."""
+    """Part 2: search the indexed chunks (reranked with --reranker, Part 6)."""
     from paperpilot.indexing import pipeline
+    from paperpilot.reranking.names import NONE
 
     if mode not in ("dense", "bm25", "hybrid"):
         raise typer.BadParameter("mode must be dense, bm25 or hybrid")
-    searcher = pipeline.load_retriever(_with_retriever(retriever))
-    for rank, hit in enumerate(searcher.search(query, k=k, mode=mode), start=1):  # type: ignore[arg-type]
+    settings = _with_reranker(_with_retriever(retriever), reranker)
+    searcher: Any = pipeline.load_retriever(settings)
+    if settings.reranker != NONE:
+        from paperpilot.reranking.model import load_reranker
+        from paperpilot.reranking.search import RerankingSearcher
+
+        searcher = RerankingSearcher(searcher, load_reranker(settings), settings.rerank_candidates)
+    for rank, hit in enumerate(searcher.search(query, k=k, mode=mode), start=1):
         c = hit.chunk
         typer.echo(f"\n{rank}. [{hit.score:.4f}] {c.chunk_id}  {c.title}\n   § {c.section}")
         preview = " ".join(c.text.split())
@@ -158,6 +186,7 @@ def ask(
     ] = False,
     prompt_version: Annotated[str | None, typer.Option(help=PROMPT_VERSION_HELP)] = None,
     retriever: RetrieverOption = None,
+    reranker: RerankerOption = None,
 ) -> None:
     """Part 4: answer a question from the papers, citing the passages used as [n].
 
@@ -167,7 +196,7 @@ def ask(
     _check_mode(mode)
     _check_prompt_version(prompt_version)
     rag = pipeline.load_rag(
-        _with_retriever(retriever),
+        _with_reranker(_with_retriever(retriever), reranker),
         k=k,
         mode=mode,  # type: ignore[arg-type]
         use_cache=False,
@@ -493,15 +522,16 @@ def eval_answers(
         ),
     ] = None,
     retriever: RetrieverOption = None,
+    reranker: RerankerOption = None,
     final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
 ) -> None:
     """Part 4: answer quality (judge correctness, faithfulness, citations) with 95% CIs.
 
     Only the default run (val, baseline, 200 questions, both contexts, rag-v1, k=5, dense,
-    correct-v2, faithful-v2, the default generator and judge models, the base retriever: the
-    DVC stage) writes metrics/eval_answers.json and data/rag/answers_val.jsonl; any other goes
-    to data/rag/runs/<split>-<subset>-<prompt>-k<k>-<mode>[-<what differs>]/. Changing only a judge
-    version reuses the cached answers and only calls the judge.
+    correct-v2, faithful-v2, the default generator and judge models, the base retriever, no
+    reranker: the DVC stage) writes metrics/eval_answers.json and data/rag/answers_val.jsonl;
+    any other goes to data/rag/runs/<split>-<subset>-<prompt>-k<k>-<mode>[-<what differs>]/.
+    Changing only a judge version reuses the cached answers and only calls the judge.
     """
     from rich.console import Console
     from rich.table import Table
@@ -528,8 +558,9 @@ def eval_answers(
         raise typer.BadParameter(
             f"--sample must be at most the baseline's {answer_eval.BASELINE_SIZE} questions"
         )
+    settings = _with_reranker(_with_retriever(retriever), reranker)
     stats = answer_eval.run_answer_eval(
-        _with_retriever(retriever),
+        settings,
         split,  # type: ignore[arg-type]
         sample,
         modes,  # type: ignore[arg-type]
@@ -636,9 +667,15 @@ def eval_compare_answers(
             "a": answer_compare.run_retriever(meta_a),
             "b": answer_compare.run_retriever(meta_b),
         },
+        "reranker": {
+            "a": answer_compare.run_reranker(meta_a),
+            "b": answer_compare.run_reranker(meta_b),
+        },
     } | result
     retr = result["retriever"]
     typer.echo(f"retriever: A={retr['a'] or 'unknown'}, B={retr['b'] or 'unknown'}")
+    rr = result["reranker"]
+    typer.echo(f"reranker: A={rr['a'] or 'unknown'}, B={rr['b'] or 'unknown'}")
 
     def num(value: Any) -> str:
         return "-" if value is None else f"{value:.3f}" if isinstance(value, float) else str(value)
@@ -873,6 +910,256 @@ def embedder_final(
     for view, entry in stats["report_only"]["views"].items():
         levels = ", ".join(f"{n} {m['recall@5']}" for n, m in entry["retrievers"].items())
         typer.echo(f"Report-only {view} (QASPER dense recall@5): {levels}")
+    typer.echo(f"Wrote metrics/{pipeline.FINAL_TEST}.json (reopened: {stats['reopened']})")
+
+
+# ---------- Part 6: cross-encoder reranker ----------
+
+reranker_app = typer.Typer(
+    help="Part 6: rerank the retriever's candidates with a cross-encoder (fetch, data, train, "
+    "candidates, eval, select, final).",
+    no_args_is_help=True,
+)
+app.add_typer(reranker_app, name="reranker")
+
+Stage1Option = Annotated[
+    str, typer.Option(help="Stage-1 retriever whose dense top candidates are reranked.")
+]
+ReopenOption = Annotated[
+    bool,
+    typer.Option(
+        "--reopen", help="Rerun an opened test split (recorded; old files kept as .prev)."
+    ),
+]
+
+
+def _check_stage1(stage1: str) -> str:
+    from paperpilot.indexing.retrievers import check_name
+
+    try:
+        return check_name(stage1)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--stage1") from None
+
+
+@reranker_app.command("fetch")
+def reranker_fetch(
+    name: Annotated[str, typer.Argument(help="A hub reranker: ms-minilm or bge-rr-base.")],
+) -> None:
+    """Download a hub reranker at its pinned revision -> models/reranker/<name>/."""
+    from paperpilot.reranking import fetch
+    from paperpilot.reranking.names import HUB_RERANKERS
+
+    if name not in HUB_RERANKERS:
+        raise typer.BadParameter(
+            f"{name!r} is not a hub reranker; known: {', '.join(HUB_RERANKERS)}", param_hint="name"
+        )
+    try:
+        stats = fetch.run_fetch(get_settings(), name)
+    except FileNotFoundError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"Fetched {stats['hub_id']}@{stats['revision'][:12]} to {stats['model_dir']}; "
+        f"digest {stats['digest']}"
+    )
+
+
+@reranker_app.command("data")
+def reranker_data(
+    dump_negatives: Annotated[
+        int,
+        typer.Option(
+            help="Also write N random (query, negative passage) items (40 for the audit) for "
+            "blind labelling to --dump-path. 0: no dump."
+        ),
+    ] = 0,
+    dump_path: Annotated[
+        Path | None,
+        typer.Option(
+            help="Where --dump-negatives writes. Default: settings.reranker_audit_path "
+            "(git-ignored playground/)."
+        ),
+    ] = None,
+) -> None:
+    """QASPER-train reranker examples -> data/train/reranker/{examples,dev}.jsonl."""
+    from paperpilot.reranking import data
+
+    if dump_negatives < 0:
+        raise typer.BadParameter("must be >= 0", param_hint="--dump-negatives")
+    try:
+        stats = data.run_data(get_settings(), dump_negatives=dump_negatives, dump_path=dump_path)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    train, dev = stats["train"], stats["dev"]
+    typer.echo(
+        f"Wrote {train['examples']} training examples on {train['papers']} papers "
+        f"({train['mean_negatives_per_query']} negatives per query, "
+        f"{train['shortfall_queries']} short, same paper {train['same_paper_share']}) and "
+        f"{dev['examples']} dev examples on {dev['papers']} papers; "
+        f"pool cache {stats['mining']['pool_cache']}"
+    )
+    if dump_negatives:
+        typer.echo(f"Dumped {stats['dumped']} items to {stats['dump_path']}")
+
+
+@reranker_app.command("train")
+def reranker_train(
+    config: Annotated[
+        str, typer.Option(help="Name of a config in reranking/configs.py (e.g. ft-minilm).")
+    ],
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            help="Report-only retrain with this seed -> models/reranker/<config>-seed<N>/ "
+            "(not a DVC stage). Default: the config's seed."
+        ),
+    ] = None,
+) -> None:
+    """Fine-tune a reranker with a named config -> models/reranker/<config>/."""
+    from paperpilot.reranking import trainer
+
+    try:
+        cfg = trainer.get_config(config)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--config") from None
+    try:
+        stats = trainer.run_train(get_settings(), cfg.name, seed=seed)
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    dev = stats["dev_curve"]
+    best = next((p for p in dev if p["step"] == stats["best_step"]), None)
+    typer.echo(
+        f"Trained {stats['name']} on {stats['pairs']} pairs (pos_weight {stats['pos_weight']}), "
+        f"{stats['steps']} steps in {stats['seconds']}s on {stats['device']}; dev nDCG@10 "
+        f"{dev[0].get('ndcg@10')} at step 0, best {best and best.get('ndcg@10')} at step "
+        f"{stats['best_step']}{' (overfit warning)' if stats['overfit'] else ''}"
+    )
+    typer.echo(f"Saved to {stats['model_dir']} (model digest {stats['model_digest'][:12]})")
+
+
+@reranker_app.command("candidates")
+def reranker_candidates(
+    split: Annotated[str, typer.Option(help="val or test.")] = "val",
+    stage1: Stage1Option = "base",
+    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
+    reopen: ReopenOption = False,
+) -> None:
+    """Stage-1 dense top candidates per query -> data/rerank/<split>/<stage1>/candidates.jsonl."""
+    from paperpilot.reranking import evaluate
+
+    _check_split(split, evaluate.SPLITS)
+    _check_final(split, final)
+    name = _check_stage1(stage1)
+    try:
+        stats = evaluate.run_candidates(
+            get_settings(),
+            split,  # type: ignore[arg-type]
+            name,
+            final=final,
+            reopen=reopen,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    recall = stats["recall"].get("qasper", {})
+    levels = ", ".join(
+        f"{m} {recall[m]['mean']}" for m in evaluate.CANDIDATE_METRICS if m in recall
+    )
+    typer.echo(
+        f"{stats['queries']} queries, {stats['candidates']} candidates each; QASPER candidate "
+        f"{levels}; agreement with the {split} rankings {stats['agreement']['share']}"
+    )
+
+
+@reranker_app.command("eval")
+def reranker_eval(
+    reranker: Annotated[
+        str, typer.Option(help="Reranker in models/reranker/<name> (fetched or trained).")
+    ],
+    split: Annotated[str, typer.Option(help="val or test.")] = "val",
+    stage1: Stage1Option = "base",
+    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
+    reopen: ReopenOption = False,
+) -> None:
+    """Rerank the candidates -> data/rerank/<split>/<stage1>/<reranker>.jsonl and
+    metrics/reranker/<split>/<stage1>/<reranker>.json."""
+    from paperpilot.reranking import evaluate
+    from paperpilot.reranking.names import NONE, check_name
+
+    _check_split(split, evaluate.SPLITS)
+    _check_final(split, final)
+    name = _check_stage1(stage1)
+    try:
+        rr = check_name(reranker)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--reranker") from None
+    if rr in (NONE, evaluate.CANDIDATES):
+        raise typer.BadParameter(
+            "name a reranker; 'none' is written by `reranker candidates`", param_hint="--reranker"
+        )
+    try:
+        stats = evaluate.run_eval(
+            get_settings(),
+            split,  # type: ignore[arg-type]
+            name,
+            rr,
+            final=final,
+            reopen=reopen,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    cell = _primary_cell({"dense": stats["comparison"]})
+    typer.echo(f"{rr} - none on {split}: QASPER dense recall@5 {cell}")
+    lat = stats["latency"]
+    typer.echo(f"Latency per query: p50 {lat['p50']}s, p95 {lat['p95']}s (N={lat['candidates']})")
+
+
+@reranker_app.command("select")
+def reranker_select() -> None:
+    """Pick the reranker on val by the pre-registered ship rule
+    -> metrics/reranker_selection.json. Registers the winner in MLflow as paperpilot-reranker
+    (alias candidate); the default reranker stays none."""
+    from paperpilot.reranking import pipeline
+
+    try:
+        stats = pipeline.run_select(get_settings())
+    except (FileNotFoundError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for name, r in stats["rerankers"].items():
+        typer.echo(
+            f"{name}: QASPER dense recall@5 {_primary_cell(r['modes'])}, p95 "
+            f"{r['latency']['p95']}s ({'eligible' if r['eligible'] else 'no'})"
+            + ("" if r["eligible"] else f": {'; '.join(r['reasons'])}")
+        )
+    typer.echo(f"Winner: {stats['winner'] or 'none (null result)'} - {stats['reason']}")
+    if stats["registration"]:
+        typer.echo(f"Registration: {stats['registration']} (version {stats['registered_version']})")
+
+
+@reranker_app.command("final")
+def reranker_final(
+    candidate: Annotated[
+        str, typer.Option(help="The winner recorded in metrics/reranker_selection.json.")
+    ],
+    reopen: ReopenOption = False,
+) -> None:
+    """Score every reranker on the base test candidates, once (non-winners report-only)
+    -> metrics/reranker/final_test.json."""
+    from paperpilot.reranking import pipeline
+
+    try:
+        stats = pipeline.run_final(get_settings(), candidate, reopen=reopen)
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for name, r in stats["rerankers"].items():
+        cell = _primary_cell({"dense": r["comparison"]})
+        typer.echo(f"{name} - none on test ({r['role']}): QASPER dense recall@5 {cell}")
     typer.echo(f"Wrote metrics/{pipeline.FINAL_TEST}.json (reopened: {stats['reopened']})")
 
 

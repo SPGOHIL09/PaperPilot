@@ -2,7 +2,8 @@
 
 `RagPipeline` takes a searcher and an LLM client, so tests use fakes; `load_rag` wires the real
 retriever and LiteLLM client from the settings. Answers are cached by model, prompt version,
-query and context chunk ids: a rerun with the same context costs no LLM call.
+query and context chunk ids: a rerun with the same context costs no LLM call. A reranker
+(Part 6) is not part of the key: it changes the context chunk ids, which are.
 """
 
 import json
@@ -160,9 +161,18 @@ def load_rag(
     use_cache: bool = True,
     prompt_version: str | None = None,
 ) -> RagPipeline:
-    """The real pipeline: the Part 2 retriever and LiteLLM with `settings.llm_model`."""
+    """The real pipeline: the Part 2 retriever (reranked when `settings.reranker` is not
+    "none", Part 6) and LiteLLM with `settings.llm_model`."""
     from paperpilot.indexing.pipeline import load_retriever  # loads the embedding model
+    from paperpilot.reranking.names import NONE, check_name
 
+    retriever = load_retriever(settings)
+    searcher: Searcher = retriever
+    if check_name(settings.reranker) != NONE:
+        from paperpilot.reranking.model import load_reranker  # loads the cross-encoder
+        from paperpilot.reranking.search import RerankingSearcher
+
+        searcher = RerankingSearcher(retriever, load_reranker(settings), settings.rerank_candidates)
     api_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
     # num_ctx is an Ollama option (its default window is small and silently cuts the prompt);
     # other providers do not take it.
@@ -170,7 +180,7 @@ def load_rag(
     if settings.llm_model.startswith("ollama"):
         options["num_ctx"] = settings.llm_num_ctx
     return RagPipeline(
-        searcher=load_retriever(settings),
+        searcher=searcher,
         llm=LiteLLMClient(settings.llm_model, rpm=settings.llm_rpm, api_key=api_key),
         model=settings.llm_model,
         cache=JsonlCache(settings.rag_dir / "llm_cache", KIND) if use_cache else None,
