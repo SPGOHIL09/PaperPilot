@@ -14,6 +14,19 @@ def test_defaults() -> None:
     assert s.llm_api_key is None
 
 
+def test_reranker_settings() -> None:
+    s = Settings(_env_file=None)
+    assert s.reranker == "none"
+    assert s.rerank_candidates == 50
+    assert s.rerank_batch_size == 64
+    assert s.rerank_max_length == 512
+    assert s.reranker_negatives == 7
+    assert s.reranker_dev_share == pytest.approx(0.1)
+    assert s.reranker_models_dir == Path("models/reranker")
+    assert s.reranker_train_dir == Path("data/train/reranker")
+    assert s.rerank_dir == Path("data/rerank")
+
+
 def test_eval_settings() -> None:
     s = Settings(_env_file=None)
     assert s.eval_dir == Path("data/eval")
