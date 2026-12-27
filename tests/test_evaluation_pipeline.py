@@ -832,7 +832,7 @@ def test_eval_retrieval_test_split_needs_final(
     monkeypatch.setattr(pipeline, "run_retrieval", fake_run_retrieval)
     runner = CliRunner()
     refused = runner.invoke(app, ["eval", "retrieval", "--split", "test"])
-    assert refused.exit_code != 0 and "--final" in refused.output and not calls
+    assert refused.exit_code == 2 and not calls  # usage error; text is colour-wrapped on CI
     ok = runner.invoke(app, ["eval", "retrieval", "--split", "test", "--final"])
     assert ok.exit_code == 0, ok.output
     ok = runner.invoke(app, ["eval", "retrieval", "--retriever", "ft-v1"])
