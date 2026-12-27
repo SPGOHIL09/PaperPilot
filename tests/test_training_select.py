@@ -10,7 +10,7 @@ import pytest
 
 from paperpilot.config import Settings
 from paperpilot.evaluation.pipeline import METRICS, rankings_path
-from paperpilot.training import pipeline, select
+from paperpilot.training import pipeline, select, views
 from paperpilot.training.configs import EMBEDDER_CONFIGS
 
 BASE_Q = [0.0] * 20 + [1.0] * 20  # 40 QASPER queries on 20 papers (2 each): hit rate 0.5
@@ -301,6 +301,28 @@ class FakeRetrieval:
         return {"retriever": retriever, "model_digest": f"d-{retriever}"}
 
 
+class FakeViews:
+    """Stands in for views.run_views: QASPER rows of the fake rankings, written to disk."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, bool]] = []
+
+    def __call__(
+        self, settings: Settings, split: str, retriever: str, final: bool = False
+    ) -> dict[str, list[dict[str, Any]]]:
+        self.calls.append((split, retriever, final))
+        hits = BASE_Q if retriever == "base" else improved(6)
+        rows = [r for r in ranking_rows(hits, BASE_S) if r["source"] == "qasper"]
+        out = {
+            "raw_question": rows,
+            "two_stage": [r | {"stage1_paper": r["paper_id"], "paper_top1": 1.0} for r in rows],
+        }
+        for view, view_rows in out.items():
+            path = views.view_rankings_path(settings, split, retriever, view)  # type: ignore[arg-type]
+            path.write_text("".join(json.dumps(r) + "\n" for r in view_rows))
+        return out
+
+
 def test_final_refuses_a_non_winner_and_no_winner(settings: Settings) -> None:
     fake = FakeRetrieval(settings)
     with pytest.raises(FileNotFoundError, match="embedder select"):
@@ -327,8 +349,11 @@ def test_final_runs_once_then_needs_reopen(settings: Settings, fake_mlflow: Fake
     write_selection(settings, "syn-hn")
     build_indexes(settings, "syn-hn", "bge-base")
     fake = FakeRetrieval(settings)
+    fake_views = FakeViews()
 
-    stats = pipeline.run_final(settings, "syn-hn", with_bge_base=True, retrieval_fn=fake)
+    stats = pipeline.run_final(
+        settings, "syn-hn", with_bge_base=True, retrieval_fn=fake, views_fn=fake_views
+    )
     assert fake.calls == [
         ("test", "base", True),
         ("test", "syn-hn", True),
@@ -345,11 +370,29 @@ def test_final_runs_once_then_needs_reopen(settings: Settings, fake_mlflow: Fake
     assert saved["retrievers"]["base"]["metrics"].endswith("final_test-base.json")
     assert not (settings.metrics_dir / "eval_retrieval.json").exists()
 
+    assert fake_views.calls == [
+        ("test", "base", True),
+        ("test", "syn-hn", True),
+        ("test", "bge-base", True),
+    ]
+    report = saved["report_only"]
+    assert report["report_only"] is True
+    two_stage = report["views"]["two_stage"]
+    assert set(two_stage["retrievers"]) == {"base", "syn-hn", "bge-base"}
+    assert set(two_stage["comparisons"]) == {"syn-hn", "bge-base"}
+    assert two_stage["comparisons"]["syn-hn"]["recall@5"]["diff"] == pytest.approx(0.15)
+    assert report["paper_top1"]["comparisons"]["syn-hn"]["diff"] == 0.0
+    twostage_path = report["rankings"]["syn-hn"]["two_stage"]["path"]
+    assert twostage_path.endswith("rankings/test-syn-hn-twostage.jsonl")
+    assert any(k.startswith("report_only.views.two_stage") for k in fake_mlflow.metrics)
+
     with pytest.raises(FileExistsError, match="--reopen"):
-        pipeline.run_final(settings, "syn-hn", retrieval_fn=fake)
+        pipeline.run_final(settings, "syn-hn", retrieval_fn=fake, views_fn=fake_views)
     assert len(fake.calls) == 3
 
-    again = pipeline.run_final(settings, "syn-hn", reopen=True, retrieval_fn=fake)
+    again = pipeline.run_final(
+        settings, "syn-hn", reopen=True, retrieval_fn=fake, views_fn=fake_views
+    )
     assert again["reopened"] is True and again["reopened_at"]
     previous = settings.metrics_dir / "final_test_retrieval.json.prev"
     assert json.loads(previous.read_text()) == saved

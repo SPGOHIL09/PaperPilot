@@ -1,0 +1,107 @@
+{
+  "run_a": "data/rag/answers_val.jsonl",
+  "run_b": "data/rag/runs/val-baseline-rag-v1-k5-dense-ret_qtr-hn/answers.jsonl",
+  "retriever": {
+    "a": "base",
+    "b": "qtr-hn"
+  },
+  "context": "retrieved",
+  "questions": 200,
+  "papers": 147,
+  "resamples": 10000,
+  "primary": {
+    "correctness_strict": {
+      "n": 200,
+      "a": 0.445,
+      "b": 0.51,
+      "diff": 0.065,
+      "ci_low": 0.0075,
+      "ci_high": 0.1226
+    }
+  },
+  "secondary": {
+    "correctness": {
+      "n": 200,
+      "a": 0.455,
+      "b": 0.5325,
+      "diff": 0.0775,
+      "ci_low": 0.0195,
+      "ci_high": 0.1333
+    },
+    "abstained": {
+      "n": 200,
+      "a": 0.245,
+      "b": 0.21,
+      "diff": -0.035,
+      "ci_low": -0.0806,
+      "ci_high": 0.0105
+    },
+    "token_f1": {
+      "n": 200,
+      "a": 0.2103,
+      "b": 0.2125,
+      "diff": 0.0022,
+      "ci_low": -0.02,
+      "ci_high": 0.0251
+    },
+    "faithfulness": {
+      "n": 142,
+      "a": 0.8099,
+      "b": 0.838,
+      "diff": 0.0282,
+      "ci_low": -0.0426,
+      "ci_high": 0.1022
+    }
+  },
+  "guardrails": {
+    "unsupported_answer": {
+      "a": 0.1508,
+      "b": 0.1256,
+      "value": 0.0306,
+      "rule": "upper CI of B - A < +0.05",
+      "status": "pass"
+    },
+    "answer_words_median": {
+      "a": 33.0,
+      "b": 36.0,
+      "value": 1.0909,
+      "rule": "B <= 1.25x A (answered rows)",
+      "status": "pass"
+    },
+    "citation_rate_answered": {
+      "a": 0.9934,
+      "b": 1.0,
+      "value": 0.0066,
+      "rule": "B - A >= -0.05",
+      "status": "pass"
+    },
+    "latency_p95_s": {
+      "a": 8.298,
+      "b": 9.033,
+      "value": 1.0886,
+      "rule": "B <= 2.0x A (live calls only)",
+      "status": "pass"
+    }
+  },
+  "guardrails_passed": true,
+  "yes_no": {
+    "yes_no": {
+      "n_a": 21,
+      "a": 0.1905,
+      "n_b": 21,
+      "b": 0.0952
+    },
+    "yes_no_opens": {
+      "n_a": 21,
+      "a": 0.1905,
+      "n_b": 21,
+      "b": 0.1429
+    },
+    "yes_no_accuracy": {
+      "n_a": 4,
+      "a": 1.0,
+      "n_b": 3,
+      "b": 0.6667
+    }
+  }
+}

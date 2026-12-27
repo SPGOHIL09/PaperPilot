@@ -12,7 +12,8 @@
   rankings with base by the pre-registered protocol in `training.select`, writes
   `metrics/embedder_selection.json` and registers the winner in MLflow (alias `candidate`).
 - `run_final` (`paperpilot embedder final --candidate NAME`): scores base and the selected
-  winner on the test split once and writes `metrics/final_test_retrieval.json`.
+  winner on the test split once and writes `metrics/final_test_retrieval.json`, with the
+  report-only query-format views of `training.views` under `report_only`.
 """
 
 import importlib.metadata
@@ -44,7 +45,7 @@ from paperpilot.evaluation.qasper import split_path as qasper_split_path
 from paperpilot.evaluation.schema import EvalQuery
 from paperpilot.indexing.retrievers import BASE, HUB_MODELS, manifest_path, resolve_retriever
 from paperpilot.indexing.schema import Chunk
-from paperpilot.training import select
+from paperpilot.training import select, views
 from paperpilot.training.configs import EMBEDDER_CONFIGS, EmbedderConfig, config_digest
 from paperpilot.training.data import (
     MINING_DIR,
@@ -545,6 +546,7 @@ def _check_index(settings: Settings, name: str) -> None:
 
 
 RetrievalFn = Callable[..., dict[str, Any]]
+ViewsFn = Callable[..., dict[str, list[dict[str, Any]]]]
 
 
 def run_final(
@@ -553,6 +555,7 @@ def run_final(
     reopen: bool = False,
     with_bge_base: bool = False,
     retrieval_fn: RetrievalFn | None = None,
+    views_fn: ViewsFn | None = None,
 ) -> dict[str, Any]:
     """Score base and the selected `candidate` (and bge-base) on the test split, once.
 
@@ -561,6 +564,11 @@ def run_final(
     records `reopened`). Writes `metrics/final_test_retrieval.json`: per source/metric values,
     diffs and paired CIs; no guardrails or winner logic, and nothing here feeds back into
     selection. `retrieval_fn` defaults to `evaluation.pipeline.run_retrieval`.
+
+    `report_only` holds the pre-registered query-format views (`training.views`: QASPER raw
+    question, two-stage, stage-1 paper top-1) of every retriever, with their rankings in
+    `data/eval/rankings/test-<name>-{rawq,twostage}.jsonl`; reported only, like the rest.
+    `views_fn` defaults to `views.run_views`.
     """
     selection_path = settings.metrics_dir / f"{SELECTION}.json"
     if not selection_path.exists():
@@ -606,6 +614,17 @@ def run_final(
         )
         for name in names[1:]
     }  # fmt: skip
+    views_fn = views_fn or views.run_views
+    view_rows = {name: views_fn(settings, "test", name, final=True) for name in names}
+    report_only = views.summarize(view_rows, BASE, settings.eval_seed)
+    report_only["rankings"] = {
+        name: {
+            view: {"path": str(path), "digest": _sha256([path])}
+            for view in views.VIEWS
+            if (path := views.view_rankings_path(settings, "test", name, view)).exists()
+        }
+        for name in names
+    }
     now = datetime.now(UTC).isoformat(timespec="seconds")
     result: dict[str, Any] = {
         "split": "test",
@@ -620,6 +639,7 @@ def run_final(
         "n_resamples": select.N_RESAMPLES,
         "retrievers": runs,
         "comparisons": comparisons,
+        "report_only": report_only,
         "run_at": now,
         "reopened": previous,
         "reopened_at": now if previous else None,
@@ -631,6 +651,7 @@ def run_final(
     with mlflow_run(settings, "embedder", f"final-test-{candidate}") as mlflow:
         mlflow.log_params({"candidate": candidate, "references": ",".join(names[2:])})
         mlflow.log_metrics(flatten_metrics(comparisons))
+        mlflow.log_metrics(flatten_metrics(report_only, "report_only."))
         mlflow.set_tag("reopened", str(previous).lower())
         mlflow.log_artifact(str(metrics_path))
     return result

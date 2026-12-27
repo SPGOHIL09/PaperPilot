@@ -27,6 +27,26 @@ BASE_URL = "https://qasper-dataset.s3.us-west-2.amazonaws.com/"
 ARCHIVES = ("qasper-train-dev-v0.3.tgz", "qasper-test-and-evaluator-v0.3.tgz")
 SPLIT_MAP: dict[str, Split] = {"dev": "val", "test": "test"}  # QASPER train is left out
 FLOAT_MARKER = "FLOAT SELECTED"  # evidence that is a figure or table caption, not body text
+_SUFFIX_START, _SUFFIX_END = ' (paper: "', '")'
+
+
+def paper_suffix(title: str) -> str:
+    """What a QASPER query appends to the question: ` (paper: "<title>")`."""
+    return f"{_SUFFIX_START}{title}{_SUFFIX_END}"
+
+
+def strip_paper_suffix(query: str) -> str:
+    """The question without its `paper_suffix`; a query without one is returned unchanged.
+
+    The title may hold quotes and parentheses, so the suffix is taken to start at the first
+    ` (paper: "` of a query that ends with `")` (the question itself never holds that marker).
+    """
+    start = query.find(_SUFFIX_START)
+    if start == -1 or not query.endswith(_SUFFIX_END):
+        return query
+    if len(query) < start + len(_SUFFIX_START) + len(_SUFFIX_END):  # the `")` overlaps it
+        return query
+    return query[:start]
 
 
 def split_path(raw_dir: Path, split: str) -> Path:
@@ -128,7 +148,7 @@ def qasper_questions(
         questions.append(
             Question(
                 query_id=f"qasper:{qa['question_id']}",
-                query=f'{question} (paper: "{title}")',
+                query=question + paper_suffix(title),
                 raw_question=question,
                 answer=_answer(answered),
                 source="qasper",

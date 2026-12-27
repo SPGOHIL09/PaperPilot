@@ -845,6 +845,9 @@ def embedder_final(
         raise typer.Exit(1) from None
     for name, modes in stats["comparisons"].items():
         typer.echo(f"{name} - base on test: QASPER dense recall@5 {_primary_cell(modes)}")
+    for view, entry in stats["report_only"]["views"].items():
+        levels = ", ".join(f"{n} {m['recall@5']}" for n, m in entry["retrievers"].items())
+        typer.echo(f"Report-only {view} (QASPER dense recall@5): {levels}")
     typer.echo(f"Wrote metrics/{pipeline.FINAL_TEST}.json (reopened: {stats['reopened']})")
 
 

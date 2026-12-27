@@ -127,6 +127,28 @@ The test split is opened **once**, for the val-selected winner, plus `base` and 
 reference. The command is `embedder final`; running it again needs `--reopen`, and each reopening is
 recorded. No decision uses test numbers.
 
+#### Report-only views (added before the test split was opened)
+Every QASPER query is `question (paper: "<title>")`, so its score mixes finding the paper with
+ranking passages inside it, and how a model copes with that format. To show how much of the QASPER
+gain is this format effect, `embedder final` also computes three views for each retriever it scores
+(base, the winner and, with `--with-bge-base`, bge-base). They use QASPER queries only (synthetic
+queries have no suffix), dense mode and the same full index:
+- (a) `raw_question`: the same queries with the ` (paper: "...")` suffix stripped
+  (`evaluation.qasper.strip_paper_suffix`).
+- (b) `two_stage`: stage 1 is the normal full-query ranking. The paper of its top-1 chunk is then
+  ranked alone with the raw question (`Retriever.search_paper`). A hit means a gold chunk is in
+  that ranking's top 5, and MRR@10 is computed the same way. If stage 1 picked the wrong paper,
+  the query is a miss.
+- (c) `paper_top1` (diagnostic): the share of queries whose stage-1 top-1 chunk comes from the
+  gold paper.
+
+Each view reports recall@5 and MRR@10 per retriever, plus the paired differences (winner minus
+base, bge-base minus base) with the same paper-level bootstrap (10k resamples). The results go
+under `report_only` in `metrics/final_test_retrieval.json` (labelled `report_only: true`), with
+per-query rankings in `data/eval/rankings/test-<name>-{rawq,twostage}.jsonl`. These views never
+affect selection, the guardrails or the winner: selection ran on val before they existed and
+never reads this file. The same code (`training.views.run_views`) can be run on val for checking.
+
 ### What is not being done, and limits
 - One base model (bge-small); no search over models, hyperparameters or loss.
 - One hard negative per row; negatives are mined once with the base model and not refreshed

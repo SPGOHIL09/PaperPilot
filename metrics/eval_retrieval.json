@@ -1,7 +1,9 @@
 {
   "split": "val",
   "queries": 1053,
+  "retriever": "base",
   "embedding_model": "BAAI/bge-small-en-v1.5",
+  "model_digest": null,
   "chunks_digest": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
   "note": "recall@5 = hit rate (any positive in the top 5); recall_frac@5 = share found",
   "modes": {
