@@ -4,7 +4,7 @@
 
 Ask questions like *"How does LoRA differ from prefix tuning, and which works better on small models?"* and get answers grounded in arXiv papers, with citations.
 
-The point of the project: off-the-shelf embedding models struggle with dense ML jargon. PaperPilot fine-tunes its own retriever, measures the gain on the [QASPER](https://allenai.org/data/qasper) benchmark, and ships it with experiment tracking, evaluation gates in CI/CD, deployment and monitoring.
+The point of the project: a RAG system whose retriever is fine-tuned on the domain and measured honestly. PaperPilot fine-tunes its own retriever (the hypothesis was that off-the-shelf embedding models struggle with dense ML jargon; Part 5 did not isolate that, it measured the gain on the [QASPER](https://allenai.org/data/qasper) benchmark and what part of it is the query format), and is built to ship with experiment tracking, evaluation gates in CI/CD, deployment and monitoring.
 
 ## Architecture
 
@@ -34,7 +34,7 @@ flowchart LR
 | 2 | [Chunking & hybrid search](docs/parts/02-chunk-index.md): Qdrant + BM25, RRF | ✅ |
 | 3 | [Evaluation dataset](docs/parts/03-eval-dataset.md): QASPER + LLM-written synthetic questions (4,205), split by paper, retrieval metrics with bootstrap CIs, first baseline | ✅ |
 | 4 | [Baseline RAG pipeline](docs/parts/04-rag-baseline.md): dense top-5 + qwen2.5:7b with `[n]` citations; answer quality vs oracle context (strict correctness 0.445 vs 0.625 with `correct-v2`, gap +0.180 [0.111, 0.246]; 0.600 vs 0.720 with the lenient `correct-v1`; retrieval is the lever), judge audit (`correct-v1` failed the pre-set 24/30 bar, `correct-v2` passed narrowly; audit labels are 29/30 by Claude, faithfulness judge not audited), faithfulness-judge bug found in review and fixed, null prompt-tuning result under a pre-registered protocol; runs logged to MLflow | ✅ |
-| 5 | Fine-tune the embedding model | ⬜ |
+| 5 | [Fine-tune the embedding model](docs/parts/05-finetune-embedder.md): four bge-small variants (synthetic vs QASPER-train questions, in-batch vs mined hard negatives) chosen by a pre-registered rule; winner `qtr-hn` lifts dense Recall@5 on 1,284 held-out QASPER test questions from 0.548 to 0.712 (+0.164 [0.139, 0.189]), only about a third of the val gain is shown to be better question-to-passage matching (the model also partly learned the `(paper: title)` query format; the rest is not shown to be anything else); end-to-end strict correctness +0.033 [-0.021, 0.087], not significant; `base` stays the default retriever until Part 8 | ✅ |
 | 6 | Fine-tune a reranker *(stretch)* | ⬜ |
 | 7 | Serving: FastAPI, Docker Compose, UI | ⬜ |
 | 8 | CI/CD with evaluation gate & model promotion | ⬜ |
@@ -50,12 +50,22 @@ they fit together.
 
 ## Results
 
-*Filled in after Part 5.*
+Test split, dense search. Retrieval metrics are on the 1,284 QASPER test questions (404 papers);
+answer correctness (`correctness_strict`, judge `correct-v2`) is on 200 test questions. Details and
+caveats in [the Part 5 write-up](docs/parts/05-finetune-embedder.md#results).
 
-| Retriever | Recall@5 | MRR@10 | nDCG@10 | Answer correctness |
+| Retriever | Recall@5 | MRR@10 | nDCG@10 | Answer correctness (strict, n=200) |
 |-----------|----------|--------|---------|--------------------|
-| bge-small (baseline) | – | – | – | – |
-| bge-small (fine-tuned) | – | – | – | – |
+| bge-small (baseline, the default) | 0.548 | 0.356 | 0.383 | 0.463 |
+| bge-small fine-tuned (`qtr-hn`, candidate) | **0.712** (+0.164 [0.139, 0.189]) | 0.503 (+0.147) | 0.532 (+0.149) | 0.495 (+0.033 [-0.021, 0.087], not significant) |
+
+Read it with these caveats: every QASPER query ends in `(paper: "<title>")`. Without that suffix
+the whole-index gain is +0.006 [-0.009, 0.020], but that view sits at a floor (Recall@5 about 0.15
+for every model). On val, about a third of the +0.152 is a within-paper question-to-passage gain; the
+test two-stage view (paper found with the full query, passages ranked with the raw question,
++0.075) is an upper bound for that part. The answer-side unsupported-answer
+guardrail did not pass on test (interval too wide at n=200). Future work is listed in the
+[Part 5 doc](docs/parts/05-finetune-embedder.md#future-work).
 
 ## Quickstart
 

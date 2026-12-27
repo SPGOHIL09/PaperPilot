@@ -15,6 +15,7 @@ from typing import Any
 from rich.progress import track
 
 from paperpilot.config import Settings
+from paperpilot.indexing import retrievers
 from paperpilot.indexing.bm25 import BM25Index
 from paperpilot.indexing.chunker import CountTokens, chunk_paper
 from paperpilot.indexing.embed import Encoder
@@ -81,9 +82,15 @@ def build_chunks(
 
 
 def build_index(
-    chunks: list[Chunk], encoder: Encoder, qdrant_location: str, collection: str, bm25_dir: Path
+    chunks: list[Chunk],
+    encoder: Encoder,
+    qdrant_location: str,
+    collection: str,
+    bm25_dir: Path | None,
 ) -> dict[str, Any]:
-    """Embed every chunk into Qdrant and build the BM25 index; return statistics."""
+    """Embed every chunk into Qdrant and build the BM25 index; return statistics.
+
+    `bm25_dir=None` builds the dense index only (fine-tuned retrievers share the base BM25)."""
     texts = [c.embedding_text() for c in chunks]
 
     start = time.perf_counter()
@@ -98,8 +105,9 @@ def build_index(
     finally:
         client.close()  # embedded Qdrant locks its folder until closed
 
-    bm25_dir.mkdir(parents=True, exist_ok=True)
-    BM25Index.build([c.chunk_id for c in chunks], texts).save(bm25_dir)
+    if bm25_dir is not None:
+        bm25_dir.mkdir(parents=True, exist_ok=True)
+        BM25Index.build([c.chunk_id for c in chunks], texts).save(bm25_dir)
     return {
         "chunks_indexed": n_points,
         "embedding_dim": encoder.dim,
@@ -110,8 +118,9 @@ def build_index(
 
 
 def _write_metrics(settings: Settings, name: str, stats: dict[str, Any]) -> None:
-    settings.metrics_dir.mkdir(parents=True, exist_ok=True)
-    (settings.metrics_dir / f"{name}.json").write_text(json.dumps(stats, indent=2) + "\n")
+    path = settings.metrics_dir / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stats, indent=2) + "\n")
 
 
 def run_chunk(settings: Settings) -> dict[str, Any]:
@@ -140,26 +149,66 @@ def _encoder(settings: Settings) -> Encoder:
 
 
 def run_index(settings: Settings) -> dict[str, Any]:
+    """Index the chunks with `settings.retriever`'s model and write the index manifest.
+
+    "base" builds Qdrant + BM25 under data/index and writes metrics/index.json (the DVC stage);
+    other retrievers build a dense-only index under data/index_runs/<name>/ (the base BM25 is
+    shared) and write metrics/embedder/index-<name>.json.
+    """
+    settings = retrievers.resolve_retriever(settings)
+    base = settings.retriever == retrievers.BASE
+    digest = retrievers.model_digest(settings.embedding_model)  # fails early on a missing model
+    chunks_digest = sha256_files([settings.chunks_path])
+    encoder = _encoder(settings)
     stats = {
+        "retriever": settings.retriever,
         "embedding_model": settings.embedding_model,
+        "model_digest": digest,
         "device": resolve_device(settings.device),
         **build_index(
             read_chunks(settings.chunks_path),
-            _encoder(settings),
+            encoder,
             settings.qdrant_location,
             settings.qdrant_collection,
-            settings.bm25_dir,
+            settings.bm25_dir if base else None,
         ),
         # Which chunks.jsonl the index holds: `eval retrieval` checks it (chunk ids are positions).
-        "chunks_digest": sha256_files([settings.chunks_path]),
+        "chunks_digest": chunks_digest,
     }
-    _write_metrics(settings, "index", stats)
+    retrievers.write_manifest(
+        settings, retrievers.build_manifest(settings, digest, chunks_digest, encoder.dim)
+    )
+    _write_metrics(settings, "index" if base else f"embedder/index-{settings.retriever}", stats)
     return stats
 
 
 def load_retriever(settings: Settings) -> Retriever:
+    """The Retriever of `settings.retriever`, checked against its index manifest.
+
+    A base index built before manifests existed has none: it is loaded unchecked (its chunks
+    digest is in metrics/index.json). Non-base retrievers are dense indexes plus the shared
+    base BM25 index, so all three search modes work (see `indexing.retrievers`).
+    """
+    settings = retrievers.resolve_retriever(settings)
+    manifest = retrievers.read_manifest(settings)
+    if manifest is None and settings.retriever != retrievers.BASE:
+        raise FileNotFoundError(
+            f"no index for retriever {settings.retriever!r} "
+            f"({retrievers.manifest_path(settings)} is missing); "
+            f"run `paperpilot index --retriever {settings.retriever}`"
+        )
+    digest = retrievers.model_digest(settings.embedding_model) if manifest else ""
+    if manifest is not None:
+        retrievers.check_manifest(manifest, settings, digest)  # before loading the model
+    if not settings.bm25_dir.exists():
+        raise FileNotFoundError(
+            f"{settings.bm25_dir} is missing; run `paperpilot index --retriever base` (dvc repro)"
+        )
+    encoder = _encoder(settings)
+    if manifest is not None:
+        retrievers.check_manifest(manifest, settings, digest, encoder.dim)
     return Retriever(
-        _encoder(settings),
+        encoder,
         open_qdrant(settings.qdrant_location),
         settings.qdrant_collection,
         BM25Index.load(settings.bm25_dir),

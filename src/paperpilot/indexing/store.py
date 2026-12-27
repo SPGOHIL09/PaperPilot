@@ -66,6 +66,34 @@ def search_vectors(
     return [(Chunk.model_validate(p.payload), p.score) for p in result.points]
 
 
+def paper_points(client: QdrantClient, name: str, paper_id: str) -> tuple[list[Chunk], np.ndarray]:
+    """Every chunk of one paper with its unit-length vector (rows of the matrix), by payload
+    filter. Empty list and a (0, 0) matrix if the paper is not indexed."""
+    condition = models.FieldCondition(key="paper_id", match=models.MatchValue(value=paper_id))
+    chunks: list[Chunk] = []
+    vectors: list[list[float]] = []
+    offset = None
+    while True:
+        points, offset = client.scroll(
+            name,
+            scroll_filter=models.Filter(must=[condition]),
+            limit=1000,
+            offset=offset,
+            with_payload=True,
+            with_vectors=True,
+        )
+        for p in points:
+            chunks.append(Chunk.model_validate(p.payload))
+            vectors.append(list(p.vector))  # type: ignore[arg-type]  # one unnamed vector
+        if offset is None:
+            break
+    if not chunks:
+        return [], np.zeros((0, 0), dtype=np.float32)
+    matrix = np.asarray(vectors, dtype=np.float32)
+    matrix /= np.linalg.norm(matrix, axis=1, keepdims=True).clip(min=1e-12)  # cosine = dot
+    return chunks, matrix
+
+
 def get_chunks(client: QdrantClient, name: str, chunk_ids: list[str]) -> dict[str, Chunk]:
     points = client.retrieve(name, ids=[point_id(c) for c in chunk_ids], with_payload=True)
     chunks = (Chunk.model_validate(p.payload) for p in points)

@@ -16,8 +16,8 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 8 | [Reranking](#8-reranking) | Part 6 (deferred from Part 4) |
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 ✅ |
 | 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage, oracle ablation, tuning protocol, guardrails, bugs in the measurement code) | Part 3 ✅ (retrieval), Part 4 ✅ (answers) |
-| 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) | Part 5 |
-| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation) | Parts 0, 1, 4 ✅, 7–10 |
+| 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) (contrastive loss and temperature, hard and false negatives, GradCache, training-data leakage, query-format shortcuts, pre-registered ship rule) | Part 5 ✅ |
+| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases) | Parts 0, 1, 4 ✅, 5 ✅, 7–10 |
 
 ## How to use this guide
 
@@ -184,6 +184,13 @@ the question and the chunks are embedded *separately* by the same model, it's ca
 The weakness, and the reason for Part 5: a general model has seen little ML jargon. It may not
 know that "PEFT", "adapters" and "LoRA" are closely related, or that "RLHF" and "PPO from human
 preferences" mean the same thing.
+
+*Measured in Part 5 ✅* ([05-finetune-embedder.md](parts/05-finetune-embedder.md)): fine-tuning
+this model on question/passage pairs raised QASPER test Recall@5 from 0.548 to 0.712, but a larger
+off-the-shelf model (`bge-base`) gained nothing measurable (+0.011 [-0.016, 0.037]) and much of the
+fine-tuning gain is the model learning the query format (see 11.5). Part 5 did **not** test the
+jargon hypothesis above (no experiment isolates domain vocabulary); what it measured were
+question-to-passage matching and the query format.
 
 #### Go deeper
 - **Read:** Simon Willison, [Embeddings: what they are and why they matter](https://simonwillison.net/2023/Oct/23/embeddings/)
@@ -681,6 +688,10 @@ split = bucket(sha256("13:" + paper_id))     # train 70% / val 15% / test 15%
   about what the model **trains** on (only `train.jsonl`), not what it can search.
 - Tuning counts too: thresholds and prompts are tuned on val; test is for final numbers. Same
   with the judge: tuned on one set, measured on another.
+- *Part 5 ✅ uses the other side too:* QASPER-train papers, which this part leaves out of the eval
+  splits, are the training data of the fine-tuned embedder, and `check_leakage` verifies that
+  nothing a training example touches (including mined negatives) is a val or test paper
+  (11.4). The test split was opened once.
 
 #### Go deeper
 - **Read:** scikit-learn, [Common pitfalls](https://scikit-learn.org/stable/common_pitfalls.html)
@@ -743,6 +754,14 @@ Splitting by whether retrieval hit (0.47 of questions), strict correctness with 
 context is 0.697 on hits and 0.222 on misses. The oracle is not 1.0, so the generator and judge lose
 a lot too: it still abstains on 18.5%. Part 5 targets the retrieval part of the gap; a prompt change
 targets the rest.
+
+*Part 5 ✅ result:* a retriever that gained +0.164 Recall@5 moved strict correctness by only
++0.033 [-0.021, 0.087] on 200 test questions (+0.065 [0.008, 0.123] on val). The hit/miss split
+above predicts roughly +0.08 (a hit-rate gain of about 0.16 times the 0.697 versus 0.222 difference);
+val matched it and test came in under it but within its interval. Either way the answer gain is far
+smaller than the retrieval gain: a better top 5 only helps the questions where retrieval was the
+problem, and the generator and its abstention behaviour are the rest; that is the remaining work (the
+answer-side future work in [05-finetune-embedder.md](parts/05-finetune-embedder.md#future-work)).
 
 #### Go deeper
 - **Read:** [Lost in the Middle](https://arxiv.org/abs/2307.03172) (what happens even when the gold
@@ -817,7 +836,8 @@ Result: three variants tried on the tuning set (rag-v2 k5 +0.095 [0.053, 0.141],
 because its interval includes 0 and it also failed the unsupported-answer guardrail (faithfulness also fell). So no confirmation run was
 spent (the confirm-set sizes, 339 questions and 126 papers, come from the subset code and were
 never run) and the baseline stays. The protocol's value is that "no" was a legitimate, pre-agreed
-outcome. `select_questions` in `answer_eval.py` builds the sets deterministically from the seed;
+outcome. *Part 5 ✅ reused the method for model selection (11.6): rule, guardrails and the
+"base stays" fallback were committed before any model was trained, and the test split was opened once.* `select_questions` in `answer_eval.py` builds the sets deterministically from the seed;
 `--sample N` is a prefix of the baseline's draw, so it can never leak into tune or confirm.
 
 #### Go deeper
@@ -886,13 +906,24 @@ suspicious variable (here, matched versus mismatched labels); version judge prom
 
 ## 11. Fine-tuning the retriever
 
-*Built in Part 5. This is the project's headline result.*
+*Built in Part 5 ✅. Deep dive: [05-finetune-embedder.md](parts/05-finetune-embedder.md).*
 
 **Fine-tuning** means taking a pre-trained model and continuing its training on your own data,
 so it adapts to your domain. Here we fine-tune the *embedding model*, not the LLM: retrieval is
-the bottleneck (section 2), and a 33M-parameter model trains in minutes on a free Colab GPU.
+the bottleneck (section 2), and a 33M-parameter model trains in about 20 minutes on a Mac (MPS).
 
-### Contrastive learning
+*Measured in Part 5 ✅:* the fine-tuned model `qtr-hn` (2,858 human-written QASPER-train question
+rows, one mined hard negative each) raises dense Recall@5 on the 1,284 held-out QASPER test
+questions from 0.548 to 0.712 (+0.164 [0.139, 0.189]); MRR@10 0.356 to 0.503; nDCG@10 0.383 to 0.532.
+Caveats that belong to the number: on val only about a third of the gain is a within-paper
+question-to-passage improvement that survives without the title suffix (the rest is the model
+learning the query format; the test two-stage view, +0.075, is an upper bound for that part), the
+whole-index view without the suffix sits at a floor (11.5), and end-to-end answer correctness moved only
++0.033 [-0.021, 0.087] on 200 test questions (not significant). The default retriever stays `base`
+until Part 8. Subsections: 11.1 contrastive loss, 11.2 hard and false negatives, 11.3 GradCache,
+11.4 leakage control, 11.5 query-format shortcuts, 11.6 pre-registration and the ship rule.
+
+### 11.1 Contrastive loss, InfoNCE and temperature
 The model is trained on **(question, positive chunk)** pairs with a **contrastive** objective:
 pull each question's vector toward its positive chunk, and push it away from other chunks.
 
@@ -908,25 +939,37 @@ question2  [  0.3    0.8     0.4  ]  → should pick chunk2
 question3  [  0.1    0.5     0.7  ]  → should pick chunk3
 ```
 
-**Hard negatives** make it harder and more useful: chunks that *look* relevant but aren't (e.g.
-another PEFT paper's chunk for a LoRA question). They teach fine distinctions that random
-negatives can't.
+**The math (InfoNCE).** For one question `q`, positive chunk `p` and negatives `n1..nm`, the
+model computes `s_i = scale x cosine(q, chunk_i)` and the loss is `-log( exp(s_p) / sum_i exp(s_i) )`:
+a softmax over the candidates, then the negative log-probability of the right one. This is the
+InfoNCE loss, and `MultipleNegativesRankingLoss` is its sentence-transformers name. The gradient
+with respect to each candidate's cosine is `scale x (p - y)` (`p` the softmax probability, `y` 1 for
+the positive and 0 for a negative), so every wrong candidate is pushed away in proportion to how
+much probability the model gives it, and a query whose positive already has probability near 1
+contributes almost no gradient.
 
-### The data already exists (Part 3 ✅)
-Part 3 produced `data/eval/train.jsonl`: 1,637 synthetic questions (about 1,750 question-positive pairs) from 981
-papers that appear in no val or test question ([03-eval-dataset.md](parts/03-eval-dataset.md)).
-The baseline to beat is dense Recall@5 0.514 on QASPER val. Known caveat: synthetic questions
-share more words with their chunks than human ones, so a model trained on them may learn
-word-matching; that's why the headline is measured on QASPER.
+**Temperature and scale.** `scale = 1 / temperature`. Cosines of a bge model sit in a narrow
+band (most chunk scores are 0.6 to 0.85), so without scaling the softmax would be almost flat and
+the loss would barely react to a real ranking error. A worked example with made-up cosines
+(positive 0.80, negatives 0.74, 0.72, 0.70): the loss is 0.49 at scale 20 (the sentence-transformers
+default) and 0.07 at scale 50, the value Part 5 uses (temperature 0.02). A higher scale sharpens
+the softmax, concentrates the gradient on the hardest negatives, and makes false negatives more
+damaging (11.2). Part 5 fixed the scale and did not tune it, so it is a setting, not a finding.
 
-### Why this should work, and how we prove it
-The general model has never been taught that "rank-r update" and "LoRA" belong together.
-Training on thousands of questions about ML papers teaches that vocabulary. We prove it by
-running the **same test set** (QASPER + held-out synthetic) through the baseline and the
-fine-tuned model and filling in the [Results table](../README.md#results). The fine-tuned model
-only replaces the baseline if it's measurably better.
+In Part 5 the data is **(question, positive chunk, one mined hard negative)** rows
+(`Chunk.embedding_text()` is the positive text, so training matches what is indexed; the question
+carries the same BGE query prefix as at search time). In-batch negatives are the other rows'
+positives and negatives: with batch 32, each question sees 31 other positives plus 32 hard
+negatives, 63 negatives in all. Code: `training/trainer.py`.
 
-#### Go deeper
+*Measured in Part 5 ✅:* see [05-finetune-embedder.md](parts/05-finetune-embedder.md#results) for
+the four-config grid (data and negatives varied, everything else fixed).
+
+#### Go deeper (11.1)
+- **Also read:** [Contrastive Predictive Coding](https://arxiv.org/abs/1807.03748) (where InfoNCE
+  comes from), [Understanding the Behaviour of Contrastive Loss](https://arxiv.org/abs/2012.09740)
+  (what temperature does to hard negatives) and Part 5's script
+  `playground/part5_try_it.py infonce` (the scale-20 versus scale-50 example above).
 - **Read:** Lilian Weng, [Contrastive Representation Learning](https://lilianweng.github.io/posts/2021-05-31-contrastive/)
   (the theory, thorough); [DPR](https://arxiv.org/abs/2004.04906) (Karpukhin et al., 2020), which
   introduced in-batch negatives for retrieval (read sections 1–3); Phil Schmid,
@@ -948,6 +991,170 @@ only replaces the baseline if it's measurably better.
   (change its row to `[0.1, 0.72, 0.7]`) and watch the loss jump: that gradient is what pulls
   question 3 toward chunk 3. A hard negative is exactly a row like this one.
 
+### 11.2 In-batch negatives, hard negatives and false negatives
+
+*Built in Part 5 ✅ ([negatives.py](../src/paperpilot/training/negatives.py),
+[data.py](../src/paperpilot/training/data.py)). Deep dive: [05-finetune-embedder.md](parts/05-finetune-embedder.md).*
+
+Where negatives come from decides what the model learns:
+- **In-batch negatives** (random chunks from other rows) are free but mostly easy: a LoRA question
+  versus a chunk about image datasets is already far apart. The gradient on them is small.
+- **Hard negatives** are chunks the *current* model finds close to the question but that do not
+  answer it (another section of the same paper, a similar method). They carry the training signal
+  that teaches fine distinctions. Part 5 mines them once, with the base model, from the top 100 of
+  a train-only pool of 167,135 chunks.
+- A **false negative** is a "negative" that is actually a correct answer the labels missed. It is
+  the main risk of hard-negative mining, because the most similar chunk to a question is often a
+  second place that also answers it (QASPER questions have about 1.4 to 1.9 gold chunks on average
+  depending on the split, and neighbouring chunks overlap by construction). Training pushes the model away from a right answer, and the higher the
+  scale the harder it pushes.
+
+Part 5's defence is five ordered rules; the first one that fires rejects the candidate: it is a
+positive; it is within +-1 chunk position of a positive; it covers 30% or more of the question's
+evidence; it contains the short gold answer verbatim; its score exceeds 0.95 x the positive's
+score. The last is the "positive-aware" margin (the idea of NV-Retriever): a candidate nearly as
+close as the positive is probably also relevant. Result: `too_similar` is by far the most common
+rejection (189,632 of 204,691 counted rejections), 74% of rows got a clean hard negative, 26% needed a deeper-rank fallback, and a
+blind audit of 40 triples found 3 (7.5%) negatives that also answered the query (the bar set in
+advance was 15%; the labeller was Claude, not a person). Honest limit: with one negative per row
+and no re-mining, late-training negatives may be too easy, and the effect of hard negatives itself
+is **not established** by the grid (`syn-inb` versus `syn-hn` is the only pair, both lose on QASPER).
+
+#### Go deeper
+- **Read:** [RocketQA](https://arxiv.org/abs/2010.08191) (false negatives in dense retrieval
+  training), [ANCE](https://arxiv.org/abs/2007.00808) (hard negatives from the model itself),
+  [NV-Retriever](https://arxiv.org/abs/2407.15831) (positive-aware mining), and the sentence-transformers
+  [`mine_hard_negatives`](https://www.sbert.net/docs/sentence_transformer/dataset_overview.html) overview.
+- **Book:** *Hands-On LLMs*, ch. 10 (hard negatives in contrastive training).
+- **Try it:** open `playground/negatives_audit.jsonl` (the 40 triples) and label the first 15 yourself
+  (does the negative also answer the question?) and compare your rate with the audit's 3 of 40. Then in
+  `training/negatives.py` change `margin` to 1.0 in a scratch copy and think about what it would
+  let through, and what `too_similar` being the most common rejection says about the top 100 of a
+  pool of ML paper chunks.
+
+### 11.3 GradCache: a big batch without the memory
+
+*Built in Part 5 ✅ ([trainer.py](../src/paperpilot/training/trainer.py)). Deep dive:
+[05-finetune-embedder.md](parts/05-finetune-embedder.md).*
+
+Contrastive learning works better with more in-batch negatives, but a big batch needs memory for
+every activation of every example. **GradCache** (Gao et al., 2021) splits the work: first encode
+the whole batch without keeping the autograd graph and compute the loss and its gradient with
+respect to the embeddings (cheap: the embeddings are 384 numbers each); then re-run the encoder
+on small **mini-batches** with the graph on and push the cached embedding gradients through. The
+final gradients equal those of one big batch. `CachedMultipleNegativesRankingLoss` does this:
+Part 5 uses batch 32 (the number of negatives) and mini-batch 16 (what fits in memory), "a memory
+trick, same gradients". Cost: one extra forward pass. One catch measured here: dropout draws differ
+with the mini-batch size, so runs with mini-batch 8 and 16 are not bit-comparable even though the
+maths is identical (the post-hoc seed runs used 8 after 16 swapped and ran out of memory).
+
+#### Go deeper
+- **Read:** [Scaling Deep Contrastive Learning Batch Size under Memory Limited Setup](https://arxiv.org/abs/2101.06983);
+  sentence-transformers [losses](https://sbert.net/docs/package_reference/sentence_transformer/losses.html)
+  (`CachedMultipleNegativesRankingLoss`).
+- **Book:** *Hands-On LLMs*, ch. 11.
+- **Try it:** with a tiny linear "encoder" in PyTorch (`uv run --with torch`), compute the InfoNCE
+  loss gradient for a batch of 64 in one pass, then again by encoding in 4 chunks without a graph,
+  taking the gradient with respect to the embeddings, and calling `backward` per chunk. Compare the
+  two parameter gradients with `torch.allclose`.
+
+### 11.4 Leakage control when you train on your own data
+
+*Built in Part 5 ✅ (`check_leakage` in [data.py](../src/paperpilot/training/data.py)). Builds on 10.5.*
+
+Part 3 split the eval data by paper. Part 5 adds the training side. The rules: the training
+examples come from `data/eval/train.jsonl` and from QASPER-train only; the stage never reads
+`val.jsonl` or `test.jsonl`; the negative pool holds only train-split papers (QASPER dev/test
+papers in our corpus are val/test whatever their hash split) plus the QASPER-train chunks; and
+`check_leakage` raises if **any paper an example touches**, including the paper of a hard negative,
+is outside that set. A negative from a test paper is leakage too: the model would learn about test
+chunks. Recorded result: 0 val/test papers, 0 non-train papers. QASPER-train papers are kept in a
+training-only mini corpus (24,377 chunks) and never enter the served index; one that was also in
+our corpus was excluded. Selection leakage is handled by the protocol (11.6): the monitor curves
+that read val queries never select anything.
+
+#### Go deeper
+- **Read:** the references in 10.5 (scikit-learn's pitfalls guide, Kapoor and Narayanan).
+- **Book:** *Designing Machine Learning Systems*, ch. 5.
+- **Try it:** in a scratch script, load `data/train/embedder/examples.jsonl` and
+  `data/eval/val.jsonl` and count the papers in common (expect 0). Then add one val paper's chunk
+  as a fake negative and confirm `training.data.check_leakage` raises.
+
+### 11.5 Query-format shortcut learning
+
+*Found in Part 5 ✅ (report-only views in [views.py](../src/paperpilot/training/views.py)). Deep dive:
+[05-finetune-embedder.md](parts/05-finetune-embedder.md#the-test-split-opened-once-embedder-final).*
+
+A **shortcut** is a pattern that predicts the label in the benchmark but is not what you wanted the
+model to learn. Every QASPER query PaperPilot builds is `question (paper: "<title>")`: the title is
+appended so the question identifies its paper (many human questions, like "Which datasets did they
+use?", do not). That makes the benchmark mostly a within-paper ranking test (base finds the right
+paper for 96% of val queries) and hands the model a format to exploit. Measured:
+- On val, on the proxy index within the paper, `base` scores 0.532 with the suffix and 0.696 without
+  it; the suffix confuses it (on the full index `base` ranks an Abstract, Introduction or
+  Conclusion chunk first for 48% of queries, against 14% without the suffix).
+- `qtr-hn` trained on the same format learned to cope with it. Test-split report-only views
+  (QASPER, dense): normal query +0.164 [0.139, 0.189]; **raw question over the whole index
+  +0.006 [-0.009, 0.020]** (0.155 to 0.160; a floor, so it shows little either way, because most
+  untitled questions do not identify a paper); **two-stage** (paper from the full query, passages from
+  the raw question) +0.075 [0.053, 0.097] (0.713 to 0.788), an upper bound for the
+  question-to-passage part because it also includes the better paper pick (`paper_top1` 0.949 to
+  0.997). `base` with the two-stage trick and no training (0.713) matches `qtr-hn` single-stage
+  (0.712).
+- The synthetic-only models lost on QASPER because they never saw the suffix, not because LLM
+  questions are worse: on raw questions inside the paper all four configs gain (+0.037 to +0.059).
+
+The lesson is to **decompose a headline number** before quoting it. The honest sentence is "+15
+points on our QASPER eval on val (+16 on held-out test); on val about a third is better
+question-to-passage matching; the model also partly learned our query format, and the rest is not
+shown to be anything else". The decomposition
+is a val measurement (within-paper raw question, +0.047 of +0.152). Views were registered as report-only before the test split was
+opened, so they cannot be accused of being picked after seeing the result.
+
+#### Go deeper
+- **Read:** [Shortcut Learning in Deep Neural Networks](https://arxiv.org/abs/2004.07780) (Geirhos et
+  al.); [BEIR](https://arxiv.org/abs/2104.08663) (how far retrieval results depend on the benchmark).
+- **Book:** *Designing Machine Learning Systems*, ch. 8 (distribution shift).
+- **Try it:** `uv run --extra ml python playground/part5_try_it.py format --n 150` ranks each
+  question's paper with and without the title suffix for `base` and `qtr-hn`. Then add a third
+  variant of your own (for example the title as a prefix instead) and see which models care.
+
+### 11.6 Pre-registered ship rule, guardrails and the paired paper-level bootstrap
+
+*Built in Part 5 ✅ ([select.py](../src/paperpilot/training/select.py)). Extends 10.3, 10.9 and 10.10.*
+
+Part 4 pre-registered a prompt-tuning protocol; Part 5 does it for model selection. Before any config
+was trained the repo committed: the primary metric (QASPER dense Recall@5 on val); a **ship rule**
+(gain at least +0.03, bootstrap interval lower bound above 0, synthetic Recall@5 not worse than -0.02,
+QASPER MRR@10 and `recall_frac@5` not worse than 0); a **winner rule** (highest gain, ties within 0.01
+go to the simplest config); and the fallback "if nothing is eligible, `base` stays". The protocol
+commit hash is stored in `metrics/embedder_selection.json`. Every comparison is **paired**: both
+models are scored on the same queries and the per-query difference is bootstrapped with **whole
+papers** resampled (10,000 resamples), so questions about one paper count as one piece of evidence.
+
+How it played out: 2 of 4 configs were eligible (`qtr-hn` +0.152 [0.121, 0.183], `mix-hn` +0.143
+[0.113, 0.174]); the two synthetic-only configs lost and failed the guardrails; `bge-base` was a
+reference that could never win. The test split was then opened exactly once, giving +0.164 [0.139,
+0.189]. "Once" is enforced in code: any existing test output counts as an opening (so a crashed
+run also needs `--reopen`), and both `embedder final` and `eval retrieval --final` refuse to rerun
+unless `--reopen` is passed (the previous file is kept under a timestamped `.prev` name, and any
+reopening is recorded). New `embedder select` runs record each config's `model_digest`, so the
+tested model can be matched to the selected one; for the committed run the match was checked by hand. An
+end-to-end answer comparison on 200 test questions was **not** in the protocol: it was added after
+selection, is reported only, and no decision uses it. It came out at +0.033 [-0.021, 0.087], with
+the unsupported-answer guardrail failing on interval width (upper bound 0.069, point difference
++0.005). That changes no decision only because `base` stays the default regardless (until Part 8);
+it does mean "no harm" is not established on test.
+
+#### Go deeper
+- **Read:** the 10.3 and 10.9 lists; [Berg-Kirkpatrick et al.](https://aclanthology.org/D12-1091/)
+  (significance testing in NLP); Anthropic, [A statistical approach to model evaluations](https://www.anthropic.com/research/statistical-approach-to-model-evals).
+- **Book:** *AI Engineering*, ch. 3; *Designing Machine Learning Systems*, ch. 6.
+- **Try it:** `uv run python playground/part5_try_it.py transitions` reproduces val +0.152 with the
+  paper-level interval and prints the per-query interval that ignores papers. Then apply
+  the ship rule by hand to `metrics/embedder_selection.json` and change one threshold: does the
+  winner change?
+
 ## 12. MLOps: from notebook to production
 
 MLOps applies software-engineering discipline to ML: make results **reproducible**, changes
@@ -958,9 +1165,9 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Reproducible environment | **uv** + `uv.lock` | 0 ✅ | Pins every dependency version |
 | Consistent config | **pydantic-settings** | 0 ✅ | One `Settings` class, overridable by `PAPERPILOT_*` env vars |
 | Code quality gate | **ruff, mypy, pytest, GitHub Actions** | 0 ✅ | Every push is linted, type-checked and tested |
-| Reproducible data | **DVC** | 1, 3, 4 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API |
-| Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests) |
-| Model registry | **MLflow registry** | 5, 8 | Versions models; marks which one is "production" |
+| Reproducible data | **DVC** | 1, 3, 4, 5 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API; Part 5 adds the training data, one model per config (`train_embedder@<name>`) and per-model indexes |
+| Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 ✅ | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests; Part 5 logs data builds, training runs with per-epoch curves and digests, selection and the test run) |
+| Model registry | **MLflow registry** | 5 ✅ (candidate alias), 8 | Versions models; marks which one is "production" (see 12.5) |
 | Evaluation gate | **CI + eval set** | 8 | A new model is promoted only if its metrics beat the current one |
 | Serving | **FastAPI + Docker Compose** | 7 | HTTP `/query` API, packaged with Qdrant so it runs anywhere |
 | Deployment | **Cloud** | 9 | Runs where others can use it |
@@ -1052,6 +1259,63 @@ refuses to compare runs judged with different judge versions (`--allow-judge-mis
   (no LLM calls; missing answers are just counted). Check `git status` and `ls data/rag/runs`:
   `metrics/eval_answers.json` is untouched and a new run directory appears. Which flags would you
   change to make it the default run?
+
+### 12.4 The index manifest guard
+
+*Built in Part 5 ✅ ([retrievers.py](../src/paperpilot/indexing/retrievers.py)). Deep dive:
+[05-finetune-embedder.md](parts/05-finetune-embedder.md#what-the-part-produces).*
+
+Vectors from two different embedding models live in different spaces: comparing a query vector
+from model A with chunk vectors from model B returns plausible-looking garbage, with no error. Part 5
+has several models, so each index built by the Part 5 code gets a `manifest.json` next to its Qdrant
+folder recording the retriever name, the **model digest** (sha256 of `model.safetensors` for a local
+model; for a hub model only the hub name with `@unpinned`, since the revision is not pinned, so the
+guard cannot catch changed hub weights), the chunks digest, the vector dimension and the collection
+name. Plainly: the base index predates the manifest (there is no `manifest.json` for `data/index`),
+so the guard covers the non-base indexes; the base index is covered only by the chunks digest check.
+Loading a retriever calls `check_manifest`, which raises if the model digest, collection or dimension
+differs, before any search; the eval also refuses to run when the chunks differ from the ones the
+labels were made against (chunk ids are positions, 10.1). A named config is also immutable once trained
+(its name is the model path, the collection and the retriever name; a config digest is logged with
+each run). The pattern is general: **make the identity of an artifact part of the artifact**, and check
+it at load time.
+
+#### Go deeper
+- **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+  (rules on versioning and on skew); Sculley et al.,
+  [Hidden Technical Debt in ML Systems](https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html).
+- **Book:** *Designing Machine Learning Systems*, ch. 6 and ch. 7.
+- **Try it:** in `playground/`, load `retrievers.read_manifest` for `qtr-hn`, then edit the manifest's
+  `model_digest` in a copy and call `check_manifest` with the real digest: read the error. Which
+  mismatches would a plain "file exists" check miss?
+
+### 12.5 Model registry aliases
+
+*Built in Part 5 ✅ (`register_embedder` in [pipeline.py](../src/paperpilot/training/pipeline.py)). Used
+for real in Part 8.*
+
+An experiment tracker records runs; a **model registry** records which model *versions* exist and
+which one plays which role. An **alias** is a mutable, named pointer to one version
+(`models:/paperpilot-embedder@candidate`), unlike a version number, which never changes. When
+`paperpilot embedder select` finds a winner it logs the model in MLflow, registers it as
+`paperpilot-embedder`, sets the alias `candidate` and tags the version with config name, model digest,
+data digest, val gain and the protocol commit. In this project `qtr-hn` was registered that way
+(versions 1 and 2 exist because `select` was run twice); the registry lives in the local MLflow
+store and is not recorded in the committed metrics. It is only a **candidate**: the serving default stays
+`base` until Part 8's evaluation gate promotes a model (the alias that serving will read would be
+a second one, for example `production`). If sentence-transformers or the model directory is missing, the
+registration is skipped with a warning, not failed. The value of the alias: serving and CI refer to a
+*role*, and promotion or rollback is repointing the alias, with no code change.
+
+#### Go deeper
+- **Read:** MLflow, [Model Registry](https://mlflow.org/docs/latest/ml/model-registry/) (the "Model
+  Alias" section).
+- **Book:** *Designing Machine Learning Systems*, ch. 10 (MLOps infrastructure).
+- **Try it:** with `uv run --with mlflow`, start a local sqlite-backed tracking store
+  (`sqlite:///playground/mlflow.db`), register two dummy models as one name with
+  `mlflow.register_model`, set the alias `candidate` to version 1 then to version 2 with
+  `MlflowClient().set_registered_model_alias`, and load `models:/<name>@candidate` each time. What
+  does a consumer see change?
 
 #### Go deeper (MLOps as a whole)
 - **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)

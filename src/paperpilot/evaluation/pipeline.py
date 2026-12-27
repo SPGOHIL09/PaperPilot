@@ -15,12 +15,14 @@ import logging
 import math
 import os
 import random
+import shutil
 import statistics
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
@@ -52,6 +54,7 @@ from paperpilot.evaluation.passages import Passage, select_passages
 from paperpilot.evaluation.qasper import SPLIT_MAP, download_qasper, iter_qasper, qasper_questions
 from paperpilot.evaluation.schema import EvalQuery, Question, Source, Split
 from paperpilot.evaluation.splits import SPLITS, assign_split, check_disjoint
+from paperpilot.indexing import retrievers
 from paperpilot.indexing.schema import Chunk
 from paperpilot.ingest.schema import Paper
 from paperpilot.utils.hashing import sha256_files
@@ -154,10 +157,27 @@ def _write_jsonl(path: Path, rows: Iterable[BaseModel | dict[str, Any]]) -> int:
 
 
 def _write_metrics(settings: Settings, name: str, stats: dict[str, Any]) -> Path:
-    settings.metrics_dir.mkdir(parents=True, exist_ok=True)
     path = settings.metrics_dir / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(stats, indent=2) + "\n")
     return path
+
+
+def keep_previous(path: Path, stamp: str) -> Path:
+    """Copy `path` to `<name>.<stamp>.prev` (stamp e.g. 20261226T120000Z) and return the copy.
+
+    Every reopened test run keeps its own copy, so no earlier result is ever overwritten."""
+    previous = path.with_name(f"{path.name}.{stamp}.prev")
+    n = 1
+    while previous.exists():  # two reopens in the same second
+        n += 1
+        previous = path.with_name(f"{path.name}.{stamp}-{n}.prev")
+    shutil.copyfile(path, previous)
+    return previous
+
+
+def prev_stamp(now: datetime) -> str:
+    return now.strftime("%Y%m%dT%H%M%SZ")
 
 
 def _p50(values: Sequence[float]) -> float | None:
@@ -888,8 +908,10 @@ def check_chunks_digest(settings: Settings) -> str:
     """The digest of chunks.jsonl; raise if the labels or the index come from another version.
 
     Chunk ids are positions (`<paper_id>#<n>`), so re-chunking renumbers them: labels
-    (`metrics/eval_dataset.json`) and the index (`metrics/index.json`, when it records the
-    digest) must both have been built from the current chunks.jsonl.
+    (`metrics/eval_dataset.json`) and the index of `settings.retriever` (its manifest; for a
+    base index without one, `metrics/index.json` when it records the digest) must both have
+    been built from the current chunks.jsonl. A non-base retriever shares the base BM25 index,
+    so the base index is checked too.
     """
     dataset_metrics = settings.metrics_dir / "eval_dataset.json"
     for path, command in ((settings.chunks_path, "chunk"), (dataset_metrics, "eval label")):
@@ -902,13 +924,28 @@ def check_chunks_digest(settings: Settings) -> str:
             f"the eval labels were made from another chunks.jsonl than {settings.chunks_path} "
             "(chunks_digest in eval_dataset.json differs); rerun `paperpilot eval label`"
         )
-    index_metrics = settings.metrics_dir / "index.json"
-    if index_metrics.exists():
-        indexed = json.loads(index_metrics.read_text()).get("chunks_digest")
+    base = settings.model_copy(update={"retriever": retrievers.BASE})
+    checked = [base] if settings.retriever == retrievers.BASE else [settings, base]
+    for s in checked:
+        manifest = retrievers.read_manifest(s)
+        if manifest is not None:
+            source, indexed = "its manifest", manifest.get("chunks_digest")
+        elif s.retriever != retrievers.BASE:
+            raise FileNotFoundError(
+                f"no index for retriever {s.retriever!r}; run "
+                f"`paperpilot index --retriever {s.retriever}`"
+            )
+        else:
+            index_metrics = settings.metrics_dir / "index.json"
+            if not index_metrics.exists():
+                continue
+            source = "index.json"
+            indexed = json.loads(index_metrics.read_text()).get("chunks_digest")
         if indexed is not None and indexed != current:
             raise ValueError(
-                f"the index was built from another chunks.jsonl than {settings.chunks_path} "
-                "(chunks_digest in index.json differs); rerun `paperpilot index`"
+                f"the {s.retriever!r} index was built from another chunks.jsonl than "
+                f"{settings.chunks_path} (chunks_digest in {source} differs); rerun "
+                f"`paperpilot index --retriever {s.retriever}`"
             )
     return current
 
@@ -963,46 +1000,110 @@ def check_positives_text(
         )
 
 
+def rankings_path(settings: Settings, split: Split, retriever: str) -> Path:
+    """Per-query rankings of a retrieval eval, for paired comparisons between retrievers."""
+    return settings.eval_dir / "rankings" / f"{split}-{retriever}.jsonl"
+
+
+def retrieval_metrics_name(split: Split, retriever: str) -> str:
+    """Where a retrieval eval's metrics go (under `metrics/`).
+
+    - test (final runs only): `final_test-<name>`, so the base test run never overwrites the
+      val DVC metric;
+    - base: `eval_retrieval` (the DVC metric) on val, `eval_retrieval-<split>` on other splits;
+    - other retrievers: `embedder/eval-<split>-<name>`.
+    """
+    if split == "test":
+        return f"final_test-{retriever}"
+    if retriever == retrievers.BASE:
+        return "eval_retrieval" if split == "val" else f"eval_retrieval-{split}"
+    return f"embedder/eval-{split}-{retriever}"
+
+
 def run_retrieval(
-    settings: Settings, split: Split = "val", modes: Sequence[SearchMode] = SEARCH_MODES
+    settings: Settings,
+    split: Split = "val",
+    modes: Sequence[SearchMode] = SEARCH_MODES,
+    retriever: str | None = None,
+    *,
+    final: bool = False,
+    reopen: bool = False,
 ) -> dict[str, Any]:
-    """Score every search mode on a split; write `metrics/eval_retrieval.json` and log to MLflow."""
+    """Score every search mode on a split with `retriever` (default: settings.retriever).
+
+    Writes the metrics (`retrieval_metrics_name`: `metrics/eval_retrieval.json` for base on val),
+    the per-query rankings and scores (`rankings_path`) and logs to MLflow. The test split is
+    held out for the final evaluation: it needs `final=True`, and is scored once per retriever:
+    if its test metrics or rankings exist, it needs `reopen=True` (the old files are kept as
+    `<name>.<timestamp>.prev` and the new metrics record `reopened`).
+    """
     from paperpilot.indexing import pipeline as indexing  # Qdrant + the embedding model
 
+    if split == "test" and not final:
+        raise ValueError("the test split is held out for the final evaluation: pass final=True")
+    name = retrievers.check_name(retriever or settings.retriever)
+    now = datetime.now(UTC)
+    test_outputs = [
+        settings.metrics_dir / f"{retrieval_metrics_name(split, name)}.json",
+        rankings_path(settings, split, name),
+    ]
+    previous = [p for p in test_outputs if p.exists()] if split == "test" else []
+    if previous and not reopen:
+        raise FileExistsError(
+            f"{previous[0]} exists: the test split is scored once. Pass --reopen to rerun it "
+            "(recorded in the file; the old one is kept as .prev)"
+        )
     unknown = set(modes) - set(SEARCH_MODES)
     if unknown:
         raise ValueError(f"unknown search modes: {sorted(unknown)}")
+    settings = settings.model_copy(update={"retriever": name})
     queries = read_eval_split(settings, split)
     if not queries:
         raise ValueError(f"{split_path(settings, split)} is empty")
     chunks_digest = check_chunks_digest(settings)
-    retriever = indexing.load_retriever(settings)
-    positives = check_positives_indexed(retriever, queries, split)
+    searcher = indexing.load_retriever(settings)
+    positives = check_positives_indexed(searcher, queries, split)
     check_positives_text(queries, positives, settings.label_fallback_coverage, split)
 
     results: dict[str, Any] = {}
+    rows: list[dict[str, Any]] = [
+        {"query_id": q.query_id, "source": q.source, "paper_id": q.paper_id, "modes": {}}
+        for q in queries
+    ]
     for mode in modes:
         scores = []
-        for q in track(queries, description=f"Searching ({mode})"):
-            hits = retriever.search(q.query, k=RETRIEVE_K, mode=mode)
-            scores.append(score_query([h.chunk.chunk_id for h in hits], q.positive_chunk_ids))
+        for q, row in zip(track(queries, description=f"Searching ({mode})"), rows, strict=True):
+            hits = searcher.search(q.query, k=RETRIEVE_K, mode=mode)
+            ranked = [h.chunk.chunk_id for h in hits]
+            scores.append(score_query(ranked, q.positive_chunk_ids))
+            row["modes"][mode] = {"ranked": ranked, "scores": scores[-1]}
         results[mode] = aggregate(queries, scores, settings.eval_seed)
 
+    info = retrievers.retriever_info(settings)
     stats = {
         "split": split,
         "queries": len(queries),
-        "embedding_model": settings.embedding_model,
+        **info,
         "chunks_digest": chunks_digest,
         "note": "recall@5 = hit rate (any positive in the top 5); recall_frac@5 = share found",
         "modes": results,
     }
-    metrics_path = _write_metrics(settings, "eval_retrieval", stats)
-    with mlflow_run(settings, "eval-retrieval", f"{split}-{'+'.join(modes)}") as mlflow:
+    if split == "test":
+        stats["reopened"] = bool(previous)
+        stats["reopened_at"] = now.isoformat(timespec="seconds") if previous else None
+    for path in previous:
+        keep_previous(path, prev_stamp(now))
+    ranks_path = rankings_path(settings, split, name)
+    _write_jsonl(ranks_path, rows)
+    metrics_path = _write_metrics(settings, retrieval_metrics_name(split, name), stats)
+    run_name = f"{split}-{'+'.join(modes)}" + ("" if name == retrievers.BASE else f"-ret_{name}")
+    with mlflow_run(settings, "eval-retrieval", run_name) as mlflow:
         mlflow.log_params(
             {
                 "split": split,
                 "modes": ",".join(modes),
-                "embedding_model": settings.embedding_model,
+                "retriever": name,
+                "embedding_model": info["embedding_model"],
                 "search_candidates": settings.search_candidates,
                 "rrf_k": settings.rrf_k,
                 "bootstrap_seed": settings.eval_seed,
@@ -1011,7 +1112,10 @@ def run_retrieval(
         mlflow.log_metrics(flatten_metrics(results))
         mlflow.set_tag("dataset_digest", _sha256([split_path(settings, split)]))
         mlflow.set_tag("chunks_digest", chunks_digest)
+        if info["model_digest"]:
+            mlflow.set_tag("model_digest", info["model_digest"])
         mlflow.log_artifact(str(metrics_path))
+        mlflow.log_artifact(str(ranks_path))
     return stats
 
 

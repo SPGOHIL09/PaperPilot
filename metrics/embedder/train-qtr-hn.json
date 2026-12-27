@@ -1,0 +1,76 @@
+{
+  "config": {
+    "name": "qtr-hn",
+    "data_sources": [
+      "qasper_train"
+    ],
+    "hard_negatives": 1,
+    "lr": 2e-05,
+    "epochs": 3,
+    "batch_size": 32,
+    "scale": 50.0,
+    "warmup_ratio": 0.1,
+    "weight_decay": 0.01,
+    "seed": 13,
+    "mini_batch_size": 16,
+    "base_model": "BAAI/bge-small-en-v1.5"
+  },
+  "config_digest": "1a19287d9152",
+  "device": "mps",
+  "rows": 2858,
+  "dropped_no_negative": 0,
+  "steps": 270,
+  "seconds": 1123.5,
+  "loss_by_epoch": [
+    0.1795,
+    0.0808,
+    0.0644
+  ],
+  "monitor": {
+    "train": {
+      "recall@5": [
+        0.5233,
+        0.63,
+        0.6833,
+        0.7
+      ],
+      "mrr@10": [
+        0.3414,
+        0.412,
+        0.4621,
+        0.4767
+      ]
+    },
+    "val": {
+      "recall@5": [
+        0.5333,
+        0.63,
+        0.6867,
+        0.7
+      ],
+      "mrr@10": [
+        0.3327,
+        0.3891,
+        0.4485,
+        0.4618
+      ]
+    }
+  },
+  "monitor_queries": {
+    "train": 300,
+    "val": 300
+  },
+  "monitor_note": "within-paper retrieval, epochs 0..N; learning curves only, never used for selection or early stopping",
+  "overfit": false,
+  "model_dir": "models/embedder/qtr-hn",
+  "model_digest": "6015db77883b225f80b7174a36a8e598ba96987c3837f5955866d0f40f38595b",
+  "data_digest": "7476391d7fc50e178e8bb43bb43f103c190b9cbd1096460bc84ada949e750780",
+  "examples_digest": "7476391d7fc50e178e8bb43bb43f103c190b9cbd1096460bc84ada949e750780",
+  "versions": {
+    "torch": "2.15.0",
+    "transformers": "5.27.0",
+    "sentence-transformers": "6.3.0",
+    "datasets": "5.2.0",
+    "accelerate": "1.16.0"
+  }
+}

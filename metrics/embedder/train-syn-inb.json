@@ -1,0 +1,76 @@
+{
+  "config": {
+    "name": "syn-inb",
+    "data_sources": [
+      "synthetic"
+    ],
+    "hard_negatives": 0,
+    "lr": 2e-05,
+    "epochs": 3,
+    "batch_size": 32,
+    "scale": 50.0,
+    "warmup_ratio": 0.1,
+    "weight_decay": 0.01,
+    "seed": 13,
+    "mini_batch_size": 16,
+    "base_model": "BAAI/bge-small-en-v1.5"
+  },
+  "config_digest": "28723ccbb79f",
+  "device": "mps",
+  "rows": 1752,
+  "dropped_no_negative": 0,
+  "steps": 165,
+  "seconds": 1200.8,
+  "loss_by_epoch": [
+    0.1449,
+    0.0479,
+    0.0281
+  ],
+  "monitor": {
+    "train": {
+      "recall@5": [
+        0.76,
+        0.91,
+        0.92,
+        0.9133
+      ],
+      "mrr@10": [
+        0.5643,
+        0.718,
+        0.7244,
+        0.7258
+      ]
+    },
+    "val": {
+      "recall@5": [
+        0.5333,
+        0.5,
+        0.48,
+        0.4767
+      ],
+      "mrr@10": [
+        0.3327,
+        0.2781,
+        0.2691,
+        0.27
+      ]
+    }
+  },
+  "monitor_queries": {
+    "train": 300,
+    "val": 300
+  },
+  "monitor_note": "within-paper retrieval, epochs 0..N; learning curves only, never used for selection or early stopping",
+  "overfit": true,
+  "model_dir": "models/embedder/syn-inb",
+  "model_digest": "ae83ba0b44969d4f3fc280948c6f4dcf6c7ab122f29b3eb1b306ba762106c995",
+  "data_digest": "7476391d7fc50e178e8bb43bb43f103c190b9cbd1096460bc84ada949e750780",
+  "examples_digest": "7476391d7fc50e178e8bb43bb43f103c190b9cbd1096460bc84ada949e750780",
+  "versions": {
+    "torch": "2.15.0",
+    "transformers": "5.27.0",
+    "sentence-transformers": "6.3.0",
+    "datasets": "5.2.0",
+    "accelerate": "1.16.0"
+  }
+}

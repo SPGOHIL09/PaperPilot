@@ -7,7 +7,7 @@ from typing import Annotated, Any
 import typer
 
 from paperpilot import __version__
-from paperpilot.config import get_settings
+from paperpilot.config import Settings, get_settings
 from paperpilot.utils.device import resolve_device
 
 app = typer.Typer(help="PaperPilot - RAG over AI research papers.", no_args_is_help=True)
@@ -72,12 +72,34 @@ def chunk() -> None:
     )
 
 
+RETRIEVER_HELP = (
+    "Embedder: 'base' (off-the-shelf) or a fine-tuned model name under models/embedder/ "
+    "(Part 5). Default: settings.retriever."
+)
+RetrieverOption = Annotated[str | None, typer.Option(help=RETRIEVER_HELP)]
+
+
+def _with_retriever(retriever: str | None) -> Settings:
+    """The settings with `retriever` (validated) instead of settings.retriever."""
+    from paperpilot.indexing.retrievers import check_name
+
+    settings = get_settings()
+    name = retriever if retriever is not None else settings.retriever
+    try:
+        check_name(name)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--retriever") from None
+    return settings.model_copy(update={"retriever": name})
+
+
 @app.command()
-def index() -> None:
-    """Part 2: embed the chunks into Qdrant and build the BM25 keyword index."""
+def index(retriever: RetrieverOption = None) -> None:
+    """Part 2: embed the chunks into Qdrant and build the BM25 keyword index.
+
+    A non-base retriever (Part 5) gets a dense-only index under data/index_runs/<name>/."""
     from paperpilot.indexing import pipeline
 
-    stats = pipeline.run_index(get_settings())
+    stats = pipeline.run_index(_with_retriever(retriever))
     typer.echo(
         f"Indexed {stats['chunks_indexed']} chunks on {stats['device']} "
         f"(embedding took {stats['embed_seconds']} s)"
@@ -91,14 +113,15 @@ def search(
     mode: Annotated[
         str, typer.Option(help="dense (meaning), bm25 (keywords) or hybrid (both, fused).")
     ] = "hybrid",
+    retriever: RetrieverOption = None,
 ) -> None:
     """Part 2: search the indexed chunks."""
     from paperpilot.indexing import pipeline
 
     if mode not in ("dense", "bm25", "hybrid"):
         raise typer.BadParameter("mode must be dense, bm25 or hybrid")
-    retriever = pipeline.load_retriever(get_settings())
-    for rank, hit in enumerate(retriever.search(query, k=k, mode=mode), start=1):  # type: ignore[arg-type]
+    searcher = pipeline.load_retriever(_with_retriever(retriever))
+    for rank, hit in enumerate(searcher.search(query, k=k, mode=mode), start=1):  # type: ignore[arg-type]
         c = hit.chunk
         typer.echo(f"\n{rank}. [{hit.score:.4f}] {c.chunk_id}  {c.title}\n   § {c.section}")
         preview = " ".join(c.text.split())
@@ -134,6 +157,7 @@ def ask(
         bool, typer.Option("--show-context", help="Also print the passages given to the LLM.")
     ] = False,
     prompt_version: Annotated[str | None, typer.Option(help=PROMPT_VERSION_HELP)] = None,
+    retriever: RetrieverOption = None,
 ) -> None:
     """Part 4: answer a question from the papers, citing the passages used as [n].
 
@@ -143,7 +167,7 @@ def ask(
     _check_mode(mode)
     _check_prompt_version(prompt_version)
     rag = pipeline.load_rag(
-        get_settings(),
+        _with_retriever(retriever),
         k=k,
         mode=mode,  # type: ignore[arg-type]
         use_cache=False,
@@ -198,6 +222,19 @@ TUNING_HELP = (
 def _check_split(split: str | None, allowed: tuple[str, ...] = ("train", "val", "test")) -> None:
     if split is not None and split not in allowed:
         raise typer.BadParameter(f"split must be one of {', '.join(allowed)}")
+
+
+FINAL_HELP = (
+    "Required with --split test: the test split is for the final numbers only, so tuning "
+    "never looks at it."
+)
+
+
+def _check_final(split: str, final: bool) -> None:
+    if split == "test" and not final:
+        raise typer.BadParameter(
+            "the test split is held out for the final evaluation: pass --final", param_hint="split"
+        )
 
 
 def _check_kind(kind: str | None) -> None:
@@ -346,23 +383,55 @@ def eval_label() -> None:
 def eval_retrieval(
     split: Annotated[str, typer.Option(help=SPLIT_HELP)] = "val",
     mode: Annotated[str, typer.Option(help="dense, bm25, hybrid or all.")] = "all",
+    retriever: RetrieverOption = None,
+    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
+    reopen: Annotated[
+        bool,
+        typer.Option(
+            "--reopen",
+            help="With --final: rerun a test split already scored for this retriever "
+            "(recorded; the old files are kept as .prev).",
+        ),
+    ] = False,
 ) -> None:
-    """Score retrieval on a split: Recall@5 (hit rate), MRR@10, nDCG@10 with 95% CIs."""
+    """Score retrieval on a split: Recall@5 (hit rate), MRR@10, nDCG@10 with 95% CIs.
+
+    The base retriever writes metrics/eval_retrieval.json (the DVC metric) on val; others write
+    metrics/embedder/eval-<split>-<name>.json; test runs (--final) write
+    metrics/final_test-<name>.json, once per retriever (--reopen to rerun). Per-query rankings
+    go to data/eval/rankings/<split>-<retriever>.jsonl."""
     from rich.console import Console
     from rich.table import Table
 
     from paperpilot.evaluation import pipeline
 
     _check_split(split)
+    _check_final(split, final)
+    if reopen and not final:
+        raise typer.BadParameter("--reopen only applies to --final test runs", param_hint="reopen")
     if mode not in ("dense", "bm25", "hybrid", "all"):
         raise typer.BadParameter("mode must be dense, bm25, hybrid or all")
     modes = pipeline.SEARCH_MODES if mode == "all" else (mode,)
-    stats = pipeline.run_retrieval(get_settings(), split, modes)  # type: ignore[arg-type]
+    settings = _with_retriever(retriever)
+    try:
+        stats = pipeline.run_retrieval(
+            settings,
+            split,  # type: ignore[arg-type]
+            modes,  # type: ignore[arg-type]
+            final=final,
+            reopen=reopen,
+        )
+    except FileExistsError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
 
     def cell(m: dict[str, Any]) -> str:
         return f"{m['mean']:.3f} [{m['ci_low']:.3f}, {m['ci_high']:.3f}]"
 
-    table = Table(title=f"Retrieval on {split} ({stats['queries']} queries, 95% paper-level CI)")
+    table = Table(
+        title=f"Retrieval on {split} with {stats['retriever']} ({stats['queries']} queries, "
+        "95% paper-level CI)"
+    )
     for column in ("mode", "source", "n", "Recall@5 (hit)", "recall_frac@5", "MRR@10", "nDCG@10"):
         table.add_column(column)
     for mode_name, by_source in stats["modes"].items():
@@ -423,13 +492,15 @@ def eval_answers(
             "Default: settings.judge_faithful_version."
         ),
     ] = None,
+    retriever: RetrieverOption = None,
+    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
 ) -> None:
     """Part 4: answer quality (judge correctness, faithfulness, citations) with 95% CIs.
 
     Only the default run (val, baseline, 200 questions, both contexts, rag-v1, k=5, dense,
-    correct-v2, faithful-v2, the default generator and judge models: the DVC stage) writes
-    metrics/eval_answers.json and data/rag/answers_val.jsonl; any other goes to
-    data/rag/runs/<split>-<subset>-<prompt>-k<k>-<mode>[-<what differs>]/. Changing only a judge
+    correct-v2, faithful-v2, the default generator and judge models, the base retriever: the
+    DVC stage) writes metrics/eval_answers.json and data/rag/answers_val.jsonl; any other goes
+    to data/rag/runs/<split>-<subset>-<prompt>-k<k>-<mode>[-<what differs>]/. Changing only a judge
     version reuses the cached answers and only calls the judge.
     """
     from rich.console import Console
@@ -439,6 +510,7 @@ def eval_answers(
     from paperpilot.evaluation.answers import CORRECT_PROMPTS, FAITHFUL_PROMPTS
 
     _check_split(split)
+    _check_final(split, final)
     _check_mode(mode)
     _check_prompt_version(prompt_version)
     if judge_version is not None and judge_version not in CORRECT_PROMPTS:
@@ -457,7 +529,7 @@ def eval_answers(
             f"--sample must be at most the baseline's {answer_eval.BASELINE_SIZE} questions"
         )
     stats = answer_eval.run_answer_eval(
-        get_settings(),
+        _with_retriever(retriever),
         split,  # type: ignore[arg-type]
         sample,
         modes,  # type: ignore[arg-type]
@@ -468,6 +540,7 @@ def eval_answers(
         prompt_version=prompt_version,
         judge_version=judge_version,
         faithful_version=faithful_version,
+        final=final,
     )
 
     def cell(m: dict[str, Any]) -> str:
@@ -524,6 +597,9 @@ def eval_compare_answers(
             help="Compare runs judged with different judge models or prompt versions anyway.",
         ),
     ] = False,
+    out: Annotated[
+        Path | None, typer.Option(help="Also write the comparison (JSON) to this file.")
+    ] = None,
 ) -> None:
     """Part 4: B - A on correctness_strict (paper-level paired bootstrap) plus guardrails."""
     import json
@@ -541,12 +617,10 @@ def eval_compare_answers(
         path_b = answer_compare.resolve_run(settings, run_b)
     except FileNotFoundError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    meta_a = answer_compare.read_metadata(settings, path_a)
+    meta_b = answer_compare.read_metadata(settings, path_b)
     try:
-        warnings = answer_compare.check_comparable(
-            answer_compare.read_metadata(settings, path_a),
-            answer_compare.read_metadata(settings, path_b),
-            allow_judge_mismatch,
-        )
+        warnings = answer_compare.check_comparable(meta_a, meta_b, allow_judge_mismatch)
         rows_a = answer_compare.read_rows(path_a)
         rows_b = answer_compare.read_rows(path_b)
         result = answer_compare.compare_runs(rows_a, rows_b, context, seed=settings.eval_seed)
@@ -555,6 +629,16 @@ def eval_compare_answers(
         raise typer.Exit(1) from None
     for warning in warnings:
         typer.echo(f"WARNING: {warning}", err=True)
+    result = {
+        "run_a": str(path_a),
+        "run_b": str(path_b),
+        "retriever": {
+            "a": answer_compare.run_retriever(meta_a),
+            "b": answer_compare.run_retriever(meta_b),
+        },
+    } | result
+    retr = result["retriever"]
+    typer.echo(f"retriever: A={retr['a'] or 'unknown'}, B={retr['b'] or 'unknown'}")
 
     def num(value: Any) -> str:
         return "-" if value is None else f"{value:.3f}" if isinstance(value, float) else str(value)
@@ -580,6 +664,10 @@ def eval_compare_answers(
     Console().print(guard)
     typer.echo(f"guardrails passed: {result['guardrails_passed']}")
     typer.echo(json.dumps(result["primary"]))
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result, indent=2) + "\n")
+        typer.echo(f"wrote the comparison to {out}")
     if dump_pairs is not None:
         n, key_path = answer_compare.dump_blind_pairs(
             rows_a, rows_b, dump_pairs, context, seed=settings.eval_seed
@@ -656,6 +744,136 @@ def eval_audit(
         f"Agreement with the judge: {stats['agreement']} on {stats['items']} questions "
         f"(you accepted {stats['human_accept_rate']}); saved to {stats['path']}"
     )
+
+
+# ---------- Part 5: fine-tuned embedder ----------
+
+embedder_app = typer.Typer(
+    help="Part 5: fine-tune the embedding model (training data, training, comparison).",
+    no_args_is_help=True,
+)
+app.add_typer(embedder_app, name="embedder")
+
+
+@embedder_app.command("data")
+def embedder_data(
+    dump_negatives: Annotated[
+        int,
+        typer.Option(
+            help="Also write N random triples (40 for the audit) for blind labelling to "
+            "--dump-path. 0: no dump."
+        ),
+    ] = 0,
+    dump_path: Annotated[
+        Path | None,
+        typer.Option(
+            help="Where --dump-negatives writes. Default: settings.negatives_audit_path "
+            "(git-ignored playground/)."
+        ),
+    ] = None,
+) -> None:
+    """Training examples with mined hard negatives -> data/train/embedder/examples.jsonl."""
+    from paperpilot.training import pipeline
+
+    if dump_negatives < 0:
+        raise typer.BadParameter("must be >= 0", param_hint="--dump-negatives")
+    stats = pipeline.run_embedder_data(
+        get_settings(), dump_negatives=dump_negatives, dump_path=dump_path
+    )
+    neg = stats["negatives"]
+    typer.echo(
+        f"Wrote {stats['examples']} examples {stats['rows']} on {stats['papers']} papers; "
+        f"negatives {neg['kinds']}, same paper {neg['same_paper_share']}; "
+        f"train pool {stats['train_pool']['chunks']} chunks"
+    )
+    if dump_negatives:
+        typer.echo(f"Dumped {stats['dumped']} triples to {stats['dump_path']}")
+
+
+@embedder_app.command("train")
+def embedder_train(
+    config: Annotated[
+        str, typer.Option(help="Name of a config in training/configs.py (e.g. syn-hn).")
+    ],
+) -> None:
+    """Fine-tune the embedder with a named config -> models/embedder/<config>/."""
+    from paperpilot.training import pipeline
+
+    try:
+        cfg = pipeline.get_config(config)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--config") from None
+    stats = pipeline.run_train(get_settings(), cfg.name)
+    val = stats["monitor"]["val"]
+    typer.echo(
+        f"Trained {cfg.name} on {stats['rows']} rows ({stats['dropped_no_negative']} dropped "
+        f"without a negative), {stats['steps']} steps in {stats['seconds']}s on "
+        f"{stats['device']}; loss by epoch {stats['loss_by_epoch']}; val monitor MRR@10 "
+        f"{val['mrr@10']}{' (overfit warning)' if stats['overfit'] else ''}"
+    )
+    typer.echo(f"Saved to {stats['model_dir']} (model digest {stats['model_digest'][:12]})")
+
+
+def _primary_cell(modes: dict[str, Any]) -> str:
+    m = modes.get("dense", {}).get("qasper", {}).get("recall@5")
+    if m is None:
+        return "n/a"
+    return f"{m['diff']:+.4f} [{m['ci_low']:+.4f}, {m['ci_high']:+.4f}]"
+
+
+@embedder_app.command("select")
+def embedder_select() -> None:
+    """Pick the embedder on val by the pre-registered protocol -> metrics/embedder_selection.json.
+
+    Registers the winner in MLflow as paperpilot-embedder (alias candidate)."""
+    from paperpilot.training import pipeline
+
+    try:
+        stats = pipeline.run_select(get_settings())
+    except FileNotFoundError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for name, r in stats["configs"].items():
+        status = "reference" if r["reference"] else ("eligible" if r["eligible"] else "no")
+        typer.echo(
+            f"{name}: QASPER dense recall@5 {_primary_cell(r['modes'])} ({status})"
+            + ("" if r["eligible"] or r["reference"] else f": {'; '.join(r['reasons'])}")
+        )
+    typer.echo(f"Winner: {stats['winner'] or 'none (base stays)'} - {stats['reason']}")
+
+
+@embedder_app.command("final")
+def embedder_final(
+    candidate: Annotated[
+        str, typer.Option(help="The winner recorded in metrics/embedder_selection.json.")
+    ],
+    reopen: Annotated[
+        bool,
+        typer.Option(
+            "--reopen", help="Rerun an existing final test (recorded; the old file is kept)."
+        ),
+    ] = False,
+    with_bge_base: Annotated[
+        bool, typer.Option("--with-bge-base", help="Also score the bge-base reference model.")
+    ] = False,
+) -> None:
+    """Score base and the selected embedder on the held-out test split, once
+    -> metrics/final_test_retrieval.json."""
+    from paperpilot.training import pipeline
+
+    try:
+        stats = pipeline.run_final(
+            get_settings(), candidate, reopen=reopen, with_bge_base=with_bge_base
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for name, modes in stats["comparisons"].items():
+        typer.echo(f"{name} - base on test: QASPER dense recall@5 {_primary_cell(modes)}")
+    for view, entry in stats["report_only"]["views"].items():
+        levels = ", ".join(f"{n} {m['recall@5']}" for n, m in entry["retrievers"].items())
+        typer.echo(f"Report-only {view} (QASPER dense recall@5): {levels}")
+    typer.echo(f"Wrote metrics/{pipeline.FINAL_TEST}.json (reopened: {stats['reopened']})")
 
 
 if __name__ == "__main__":

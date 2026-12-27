@@ -7,14 +7,16 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
 from qdrant_client import QdrantClient
 
 from paperpilot.indexing.bm25 import BM25Index
 from paperpilot.indexing.embed import Encoder
 from paperpilot.indexing.schema import Chunk
-from paperpilot.indexing.store import get_chunks, search_vectors
+from paperpilot.indexing.store import get_chunks, paper_points, search_vectors
 
 SearchMode = Literal["dense", "bm25", "hybrid"]
+PAPER_CACHE = 256  # papers whose vectors `Retriever.search_paper` keeps
 
 
 @dataclass
@@ -52,6 +54,7 @@ class Retriever:
         self._bm25 = bm25
         self._candidates = candidates  # how many each retriever contributes before fusion
         self._rrf_k = rrf_k
+        self._papers: dict[str, tuple[list[Chunk], np.ndarray]] = {}  # search_paper cache
 
     def search(self, query: str, k: int = 5, mode: SearchMode = "hybrid") -> list[Hit]:
         if mode == "dense":
@@ -69,6 +72,23 @@ class Retriever:
         missing = [cid for cid, _ in top if cid not in known]  # found by BM25 only
         known |= get_chunks(self._qdrant, self._collection, missing)
         return [Hit(known[cid], score) for cid, score in top]
+
+    def search_paper(self, query: str, paper_id: str, k: int = 5) -> list[Hit]:
+        """Dense search within one paper's chunks (cosine similarity, best first).
+
+        Each paper's vectors are fetched once by a payload filter and cached (up to
+        PAPER_CACHE papers): a filtered pass over a large embedded collection is slow.
+        """
+        if paper_id not in self._papers:
+            if len(self._papers) >= PAPER_CACHE:
+                self._papers.pop(next(iter(self._papers)))  # oldest first
+            self._papers[paper_id] = paper_points(self._qdrant, self._collection, paper_id)
+        chunks, matrix = self._papers[paper_id]
+        if not chunks:
+            return []
+        scores = matrix @ self._encoder.encode_query(query).astype(np.float32)
+        order = np.argsort(-scores, kind="stable")[:k]
+        return [Hit(chunks[i], float(scores[i])) for i in order]
 
     def get_chunks(self, chunk_ids: list[str]) -> dict[str, Chunk]:
         """The indexed chunks with these ids; ids not in the index are left out."""

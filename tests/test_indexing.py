@@ -178,6 +178,33 @@ def test_qdrant_store_roundtrip() -> None:
     assert set(get_chunks(client, "test", ["a#0", "q#0"])) == {"a#0", "q#0"}
 
 
+def test_search_paper_ranks_only_that_papers_chunks() -> None:
+    client = open_qdrant(":memory:")
+    encoder = HashEncoder()
+    texts = {
+        "p#0": "Results on the benchmark table.",
+        "p#1": "We fine-tune LoRA adapters on tweets.",
+        "p#2": "Related work on parsing.",
+        "o#0": "fine-tune LoRA adapters on tweets",  # closer, but another paper
+    }
+    chunks = [
+        Chunk(chunk_id=cid, paper_id=cid.split("#")[0], title="T", section="S", text=text)
+        for cid, text in texts.items()
+    ]
+    recreate_collection(client, "test", encoder.dim)
+    upsert_chunks(client, "test", chunks, encoder.encode_documents(list(texts.values())))
+    bm25 = BM25Index.build(list(texts), list(texts.values()))
+    retriever = Retriever(encoder, client, "test", bm25)
+
+    [top] = retriever.search("fine-tune LoRA adapters on tweets", k=1, mode="dense")
+    assert top.chunk.chunk_id == "o#0"
+    hits = retriever.search_paper("fine-tune LoRA adapters on tweets", "p", k=2)
+    assert [h.chunk.chunk_id for h in hits] == ["p#1", hits[1].chunk.chunk_id]
+    assert {h.chunk.paper_id for h in hits} == {"p"} and hits[0].score > hits[1].score
+    assert len(retriever.search_paper("anything", "p", k=10)) == 3
+    assert retriever.search_paper("anything", "missing", k=5) == []
+
+
 # ---------- pipeline ----------
 
 

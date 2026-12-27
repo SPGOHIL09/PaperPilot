@@ -11,14 +11,38 @@ Rules:
 
 import math
 import re
-from collections.abc import Callable
-from typing import NamedTuple
+from collections.abc import Callable, Sequence
+from typing import NamedTuple, Protocol
 
 from paperpilot.indexing.schema import Chunk
-from paperpilot.ingest.schema import Paper
 
 # Takes a batch of texts, returns their token counts (batched because tokenizers are faster so).
 CountTokens = Callable[[list[str]], list[int]]
+
+
+class SectionLike(Protocol):
+    @property
+    def heading(self) -> str: ...
+
+    @property
+    def text(self) -> str: ...
+
+
+class PaperLike(Protocol):
+    """The fields chunk_paper reads from a paper (`paperpilot.ingest.schema.Paper` satisfies it)."""
+
+    @property
+    def paper_id(self) -> str: ...
+
+    @property
+    def title(self) -> str: ...
+
+    @property
+    def abstract(self) -> str: ...
+
+    @property
+    def sections(self) -> Sequence[SectionLike]: ...
+
 
 # A sentence ends at . ! or ? followed by a space and a capital letter. Good enough for papers:
 # "Fig. 3" and "e.g. the" don't split; the rare false split only moves a chunk boundary.
@@ -133,7 +157,7 @@ def _join(pieces: list[Piece]) -> str:
     return "".join(p.sep + p.text for p in pieces).strip()
 
 
-def chunk_paper(paper: Paper, count: CountTokens, max_tokens: int, overlap: int) -> list[Chunk]:
+def chunk_paper(paper: PaperLike, count: CountTokens, max_tokens: int, overlap: int) -> list[Chunk]:
     """All chunks of one paper, abstract first, in reading order."""
     sections = [("Abstract", paper.abstract), *((s.heading, s.text) for s in paper.sections)]
     chunks: list[Chunk] = []

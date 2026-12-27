@@ -47,6 +47,21 @@ class Settings(BaseSettings):
     rrf_k: int = 60  # Reciprocal Rank Fusion constant
     top_k: int = 5
 
+    # Embedder fine-tuning (Part 5)
+    models_dir: Path = Path("models")
+    # Name of the embedder config. "base" = off-the-shelf bge-small (no fine-tuning).
+    retriever: str = "base"
+    embedder_hn_margin: float = 0.95
+    embedder_hn_max_rank: int = 100
+    embedder_hn_skip_neighbours: int = 1
+    embedder_hn_answer_max_words: int = 6
+    embedder_monitor_queries: int = 300
+    # Where `embedder data --dump-negatives N` writes the triples for the blind audit.
+    negatives_audit_path: Path = Path("playground/negatives_audit.jsonl")
+    # Commit that pre-registered the selection protocol (training/select.py), recorded in
+    # metrics/embedder_selection.json. None: `git rev-parse HEAD` at selection time.
+    protocol_commit: str | None = None
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
@@ -113,6 +128,14 @@ class Settings(BaseSettings):
     @property
     def bm25_dir(self) -> Path:
         return self.data_dir / "index" / "bm25"
+
+    @property
+    def train_dir(self) -> Path:
+        return self.data_dir / "train" / "embedder"
+
+    @property
+    def index_runs_dir(self) -> Path:
+        return self.data_dir / "index_runs"
 
     @property
     def external_dir(self) -> Path:

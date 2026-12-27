@@ -1,0 +1,73 @@
+{
+  "examples": 4610,
+  "rows": {
+    "synthetic": 1752,
+    "qasper_train": 2858
+  },
+  "queries": {
+    "synthetic": 1637,
+    "qasper_train": 2092
+  },
+  "papers": {
+    "synthetic": 981,
+    "qasper_train": 822
+  },
+  "qasper_train": {
+    "papers_kept": 887,
+    "excluded_in_corpus": 1,
+    "excluded_by_id": 1,
+    "excluded_by_title": 0,
+    "unmapped": 9,
+    "partially_mapped": 21,
+    "questions_kept": 2101,
+    "queries": 2092,
+    "chunks": 24377
+  },
+  "train_pool": {
+    "chunks": 167135,
+    "corpus_chunks": 142758,
+    "qasper_train_chunks": 24377,
+    "corpus_papers": 1382
+  },
+  "negatives": {
+    "kinds": {
+      "hard": 3399,
+      "deeper_rank": 1211,
+      "random": 0,
+      "none": 0
+    },
+    "fallbacks": 1211,
+    "rejected": {
+      "is_positive": 6255,
+      "adjacent_to_positive": 6568,
+      "evidence_coverage": 311,
+      "contains_short_answer": 1925,
+      "too_similar": 189632
+    },
+    "same_paper_share": 0.3924,
+    "positive_in_top_k_share": 0.9217
+  },
+  "mining": {
+    "model": "BAAI/bge-small-en-v1.5",
+    "device": "mps",
+    "top_k": 100,
+    "margin": 0.95,
+    "skip_neighbours": 1,
+    "answer_max_words": 6,
+    "coverage_threshold": 0.3,
+    "seed": 13
+  },
+  "digests": {
+    "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+    "train_split": "f7bfede2f54bb5fde4f78c13a137edacf02cb18ae4b322a7852231edd4ed130f",
+    "qasper_train": "9458bfe76074a8fa8d1685af02bcc73537aa6d338ad20591dfaff1946bc88bf4",
+    "pool": "46400fccd1f58bc9716c56c4c8520fe23a8ce4cb13753586a9a6fafe126cd96f",
+    "mining_model": "BAAI/bge-small-en-v1.5@unpinned",
+    "examples": "7476391d7fc50e178e8bb43bb43f103c190b9cbd1096460bc84ada949e750780"
+  },
+  "leakage": {
+    "val_test_paper_ids_in_examples": 0,
+    "non_train_papers": 0,
+    "checked": true
+  }
+}

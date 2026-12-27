@@ -10,7 +10,9 @@ from paperpilot.evaluation.qasper import (
     BASE_URL,
     download_qasper,
     iter_qasper,
+    paper_suffix,
     qasper_questions,
+    strip_paper_suffix,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "qasper_sample.json"
@@ -117,3 +119,22 @@ def test_download_extracts_writes_ids_and_skips_when_present(tmp_path: Path):
 
     download_qasper(tmp_path / "qasper", ["test", "dev"], client=client)
     assert len(calls) == 2  # already extracted: no new downloads
+
+
+def test_strip_paper_suffix_returns_the_raw_question():
+    title, record = load_record()
+    for q in qasper_questions(record, PAPER_ID, title, "val"):
+        assert strip_paper_suffix(q.query) == q.raw_question
+    for title in ('Say "Hi" (Again)', 'A (paper: "B") title', '")', ""):
+        assert strip_paper_suffix("what is it?" + paper_suffix(title)) == "what is it?"
+
+
+def test_strip_paper_suffix_leaves_other_queries_unchanged():
+    for query in (
+        "which datasets did they use?",
+        'what does "(paper)" mean?',
+        "how (paper: x) works?",
+        'x (paper: ")',  # the closing quote is the opening one: not a suffix
+        'is it "good")',
+    ):
+        assert strip_paper_suffix(query) == query

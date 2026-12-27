@@ -17,10 +17,10 @@ overfit the numbers it is judged on:
 - `tune`: a seeded 200 of the other questions from the baseline's papers, for trying variants.
 - `confirm`: every question from papers not in the baseline, for one final check of a winner.
 Only the default run (`DEFAULT_RUN`: val, baseline, all 200 questions, both contexts, rag-v1,
-k=5, dense, correct-v2, faithful-v2, the default generator and judge models) writes
-`metrics/eval_answers.json` and `data/rag/answers_val.jsonl` (the DVC stage); any other run goes
-to `data/rag/runs/<run_name(...)>/`. Changing only a judge version reuses the cached
-generations: only that judge is called again.
+k=5, dense, correct-v2, faithful-v2, the default generator and judge models, the base
+retriever) writes `metrics/eval_answers.json` and `data/rag/answers_val.jsonl` (the DVC stage);
+any other run goes to `data/rag/runs/<run_name(...)>/`. Changing only a judge version reuses
+the cached generations: only that judge is called again.
 
 Primary metric: `correctness_strict`, the judge's score with abstentions forced to 0 (the judge
 sometimes gives credit to "I don't know."). Citation, length and hedge metrics are computed on
@@ -70,6 +70,7 @@ from paperpilot.evaluation.pipeline import (
     split_path,
 )
 from paperpilot.evaluation.schema import EvalQuery, Split
+from paperpilot.indexing.retrievers import BASE, check_name, retriever_info
 from paperpilot.indexing.schema import Chunk
 from paperpilot.indexing.search import SearchMode
 from paperpilot.rag import pipeline as rag_pipeline
@@ -137,6 +138,7 @@ class RunConfig:
     contexts: tuple[str, ...] = CONTEXTS
     llm_model: str = DEFAULT_LLM_MODEL
     judge_model: str = DEFAULT_JUDGE_MODEL
+    retriever: str = BASE  # settings.retriever: a fine-tuned embedder is never the default run
 
 
 DEFAULT_RUN = RunConfig()
@@ -163,7 +165,8 @@ def _slug(model: str) -> str:
 
 def run_name(run: RunConfig) -> str:
     """`<split>-<set>-<prompt>-k<k>-<mode>`, plus whatever differs from `DEFAULT_RUN`: the judge
-    versions, `n<sample>`, the contexts, `gen_<llm model>` and `judge_<judge model>`."""
+    versions, `n<sample>`, the contexts, `gen_<llm model>`, `judge_<judge model>` and
+    `ret_<retriever>`."""
     parts = [run.split, run.question_set, run.prompt_version, f"k{run.k}", run.mode]
     if run.correct_version != DEFAULT_RUN.correct_version:
         parts.append(run.correct_version)
@@ -177,6 +180,8 @@ def run_name(run: RunConfig) -> str:
         parts.append(f"gen_{_slug(run.llm_model)}")
     if run.judge_model != DEFAULT_RUN.judge_model:
         parts.append(f"judge_{_slug(run.judge_model)}")
+    if run.retriever != DEFAULT_RUN.retriever:
+        parts.append(f"ret_{run.retriever}")
     return "-".join(parts)
 
 
@@ -403,6 +408,8 @@ def run_answer_eval(
     prompt_version: str | None = None,
     judge_version: str | None = None,
     faithful_version: str | None = None,
+    *,
+    final: bool = False,
 ) -> dict[str, Any]:
     """Generate and judge answers, write the metrics and rows, and log to MLflow.
 
@@ -410,10 +417,14 @@ def run_answer_eval(
     `answers_<split>.jsonl`; any other writes to `run_dir(...)`. `k` / `search_mode` /
     `prompt_version` override the settings when the pipeline is loaded here; `judge_version`
     (correctness prompt) overrides `settings.judge_correct_version` and `faithful_version`
-    `settings.judge_faithful_version`. `cache_only`: no LLM calls at all; generations and
+    `settings.judge_faithful_version`. The retriever is `settings.retriever` (a non-base one
+    is never the default run). `cache_only`: no LLM calls at all; generations and
     verdicts missing from the caches are None and counted.
-    `rag` / `judge_llm` replace the real pipeline and judge (tests).
+    `rag` / `judge_llm` replace the real pipeline and judge (tests). The test split is held out
+    for the final evaluation: it needs `final=True`.
     """
+    if split == "test" and not final:
+        raise ValueError("the test split is held out for the final evaluation: pass final=True")
     unknown = set(contexts) - set(CONTEXTS)
     if unknown or not contexts:
         raise ValueError(f"contexts must be among {CONTEXTS}, got {list(contexts)}")
@@ -429,6 +440,7 @@ def run_answer_eval(
             f"faithful version must be one of {list(answers.FAITHFUL_PROMPTS)}, "
             f"got {faithful_prompt!r}"
         )
+    retriever = check_name(settings.retriever)
     seed = settings.eval_seed
     queries = select_questions(
         read_eval_split(settings, split), question_set, BASELINE_SIZE, seed, sample
@@ -455,6 +467,7 @@ def run_answer_eval(
         contexts=tuple(modes),
         llm_model=rag.model,
         judge_model=judge,
+        retriever=retriever,
     )
     name = run_name(run)
     default_run = is_default_run(run)
@@ -593,6 +606,8 @@ def run_answer_eval(
         },
         "k": rag.k,
         "search_mode": rag.mode,
+        "retriever": retriever,
+        "model_digest": retriever_info(settings)["model_digest"],
         "chunks_digest": chunks_digest,
         "cache_only": cache_only,
         "retrieval_hit_rate": round(sum(hits) / len(hits), 4),
@@ -649,13 +664,16 @@ def run_answer_eval(
                 "num_ctx": rag.options.get("num_ctx"),
                 "sample": len(queries),
                 "seed": seed,
-                "embedding_model": settings.embedding_model,
+                "retriever": retriever,
+                "embedding_model": retriever_info(settings)["embedding_model"],
                 "cache_only": cache_only,
             }
         )
         mlflow.log_metrics(flatten_metrics({k: stats[k] for k in LOGGED_METRICS}))
         mlflow.set_tag("dataset_digest", _sha256([split_path(settings, split)]))
         mlflow.set_tag("chunks_digest", chunks_digest)
+        if stats["model_digest"]:
+            mlflow.set_tag("model_digest", stats["model_digest"])
         mlflow.log_artifact(str(metrics_path))
         mlflow.log_artifact(str(rows_path))
     return stats
