@@ -333,6 +333,9 @@ def test_dump_negatives(settings: Settings, corpus: dict[str, Any], tmp_path: Pa
     assert len({r["id"] for r in rows}) == 3
     run(settings, dump_negatives=3, dump_path=path)
     assert [json.loads(line)["id"] for line in path.open()] == [r["id"] for r in rows]
+    default = tmp_path / "audit" / "default.jsonl"
+    stats = run(settings.model_copy(update={"negatives_audit_path": default}), dump_negatives=3)
+    assert stats["dump_path"] == str(default) and default.exists()
 
 
 # ---------- build_examples: fallbacks ----------
@@ -500,5 +503,5 @@ def test_cli_embedder_data(monkeypatch: pytest.MonkeyPatch) -> None:
     result = runner.invoke(app, ["embedder", "data", "--dump-negatives", "40"])
     assert result.exit_code == 0, result.output
     assert seen["dump_negatives"] == 40
-    assert seen["dump_path"] == Path("playground/negatives_audit.jsonl")
+    assert seen["dump_path"] is None  # run_embedder_data uses settings.negatives_audit_path
     assert runner.invoke(app, ["embedder", "data", "--dump-negatives", "-1"]).exit_code != 0

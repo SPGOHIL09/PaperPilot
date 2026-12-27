@@ -316,5 +316,8 @@ stages:
 # `dvc metrics show`.
 metrics:
   - metrics/final_test_retrieval.json
+  - metrics/final_test-base.json  # per-retriever test runs (embedder final / eval retrieval --final)
+  - metrics/final_test-qtr-hn.json
+  - metrics/final_test-bge-base.json
   - metrics/final_test_answers.json
   - metrics/embedder_answers_val.json

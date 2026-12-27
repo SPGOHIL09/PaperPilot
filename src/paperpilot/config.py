@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     embedder_hn_skip_neighbours: int = 1
     embedder_hn_answer_max_words: int = 6
     embedder_monitor_queries: int = 300
+    # Where `embedder data --dump-negatives N` writes the triples for the blind audit.
+    negatives_audit_path: Path = Path("playground/negatives_audit.jsonl")
     # Commit that pre-registered the selection protocol (training/select.py), recorded in
     # metrics/embedder_selection.json. None: `git rev-parse HEAD` at selection time.
     protocol_commit: str | None = None

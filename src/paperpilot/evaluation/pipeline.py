@@ -15,12 +15,14 @@ import logging
 import math
 import os
 import random
+import shutil
 import statistics
 import warnings
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from itertools import groupby
 from operator import attrgetter
 from pathlib import Path
@@ -159,6 +161,23 @@ def _write_metrics(settings: Settings, name: str, stats: dict[str, Any]) -> Path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(stats, indent=2) + "\n")
     return path
+
+
+def keep_previous(path: Path, stamp: str) -> Path:
+    """Copy `path` to `<name>.<stamp>.prev` (stamp e.g. 20261226T120000Z) and return the copy.
+
+    Every reopened test run keeps its own copy, so no earlier result is ever overwritten."""
+    previous = path.with_name(f"{path.name}.{stamp}.prev")
+    n = 1
+    while previous.exists():  # two reopens in the same second
+        n += 1
+        previous = path.with_name(f"{path.name}.{stamp}-{n}.prev")
+    shutil.copyfile(path, previous)
+    return previous
+
+
+def prev_stamp(now: datetime) -> str:
+    return now.strftime("%Y%m%dT%H%M%SZ")
 
 
 def _p50(values: Sequence[float]) -> float | None:
@@ -1008,21 +1027,35 @@ def run_retrieval(
     retriever: str | None = None,
     *,
     final: bool = False,
+    reopen: bool = False,
 ) -> dict[str, Any]:
     """Score every search mode on a split with `retriever` (default: settings.retriever).
 
     Writes the metrics (`retrieval_metrics_name`: `metrics/eval_retrieval.json` for base on val),
     the per-query rankings and scores (`rankings_path`) and logs to MLflow. The test split is
-    held out for the final evaluation: it needs `final=True`.
+    held out for the final evaluation: it needs `final=True`, and is scored once per retriever:
+    if its test metrics or rankings exist, it needs `reopen=True` (the old files are kept as
+    `<name>.<timestamp>.prev` and the new metrics record `reopened`).
     """
     from paperpilot.indexing import pipeline as indexing  # Qdrant + the embedding model
 
     if split == "test" and not final:
         raise ValueError("the test split is held out for the final evaluation: pass final=True")
+    name = retrievers.check_name(retriever or settings.retriever)
+    now = datetime.now(UTC)
+    test_outputs = [
+        settings.metrics_dir / f"{retrieval_metrics_name(split, name)}.json",
+        rankings_path(settings, split, name),
+    ]
+    previous = [p for p in test_outputs if p.exists()] if split == "test" else []
+    if previous and not reopen:
+        raise FileExistsError(
+            f"{previous[0]} exists: the test split is scored once. Pass --reopen to rerun it "
+            "(recorded in the file; the old one is kept as .prev)"
+        )
     unknown = set(modes) - set(SEARCH_MODES)
     if unknown:
         raise ValueError(f"unknown search modes: {sorted(unknown)}")
-    name = retrievers.check_name(retriever or settings.retriever)
     settings = settings.model_copy(update={"retriever": name})
     queries = read_eval_split(settings, split)
     if not queries:
@@ -1055,6 +1088,11 @@ def run_retrieval(
         "note": "recall@5 = hit rate (any positive in the top 5); recall_frac@5 = share found",
         "modes": results,
     }
+    if split == "test":
+        stats["reopened"] = bool(previous)
+        stats["reopened_at"] = now.isoformat(timespec="seconds") if previous else None
+    for path in previous:
+        keep_previous(path, prev_stamp(now))
     ranks_path = rankings_path(settings, split, name)
     _write_jsonl(ranks_path, rows)
     metrics_path = _write_metrics(settings, retrieval_metrics_name(split, name), stats)

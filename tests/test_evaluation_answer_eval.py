@@ -415,6 +415,11 @@ def test_eval_answers_cli_test_split_needs_final(
     assert bad.exit_code != 0 and "invalid retriever name" in bad.output and not seen
 
 
+def test_run_answer_eval_test_split_needs_final(settings: Settings) -> None:
+    with pytest.raises(ValueError, match="final=True"):
+        answer_eval.run_answer_eval(settings, "test", rag=rag(settings), judge_llm=FakeJudge())
+
+
 # ---------- metric fixes ----------
 
 

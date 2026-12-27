@@ -265,6 +265,12 @@ def test_run_train_unknown_config(settings: Settings) -> None:
         pipeline.run_train(settings, "nope", train_fn=fake_train)
 
 
+def test_run_train_refuses_another_base_model(settings: Settings) -> None:
+    other = settings.model_copy(update={"embedding_model": "BAAI/bge-base-en-v1.5"})
+    with pytest.raises(ValueError, match=r"settings\.embedding_model"):
+        pipeline.run_train(other, "syn-hn", train_fn=fake_train)
+
+
 def test_run_train_missing_examples(settings: Settings) -> None:
     with pytest.raises(FileNotFoundError, match="embedder data"):
         pipeline.run_train(settings, "syn-hn", train_fn=fake_train)

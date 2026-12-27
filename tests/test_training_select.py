@@ -254,7 +254,21 @@ def test_run_select_writes_selection_and_registers_winner(
     assert model_dir == settings.models_dir / "embedder" / "syn-inb"
     assert tags["config"] == "syn-inb" and tags["model_digest"] == "md"
     assert tags["data_digest"] == "dd" and float(tags["val_gain"]) == pytest.approx(0.15)
-    assert stats["registered_version"] == "1"
+    assert stats["registered_version"] == saved["registered_version"] == "1"
+    assert configs["syn-inb"]["model_digest"] == "md"  # from train-syn-inb.json (no index here)
+    assert configs["syn-hn"]["model_digest"] is None
+
+
+def test_run_select_records_the_index_model_digest(
+    settings: Settings, fake_mlflow: FakeMlflow
+) -> None:
+    write_val(settings, {"syn-inb": 6})
+    build_indexes(settings, "syn-inb")
+    manifest = settings.index_runs_dir / "syn-inb" / "manifest.json"
+    manifest.write_text(json.dumps({"model_digest": "from-index"}))
+    pipeline.run_select(settings, registrar=Registrar())
+    saved = json.loads((settings.metrics_dir / "embedder_selection.json").read_text())
+    assert saved["configs"]["syn-inb"]["model_digest"] == "from-index"
 
 
 def test_run_select_without_winner_registers_nothing(
@@ -265,16 +279,20 @@ def test_run_select_without_winner_registers_nothing(
     stats = pipeline.run_select(settings, registrar=registrar)
     assert stats["winner"] is None and "base stays" in stats["reason"]
     assert not registrar.calls and fake_mlflow.tags["winner"] == "base"
+    saved = json.loads((settings.metrics_dir / "embedder_selection.json").read_text())
+    assert saved["registered_version"] is None
 
 
 # ---------- run_final ----------
 
 
-def write_selection(settings: Settings, winner: str | None) -> None:
+def write_selection(settings: Settings, winner: str | None, digest: str | None = None) -> None:
+    """A selection file; with `digest`, it records the winner's model_digest."""
+    selection: dict[str, Any] = {"winner": winner, "protocol_commit": "abc123"}
+    if digest is not None and winner is not None:
+        selection["configs"] = {winner: {"model_digest": digest}}
     settings.metrics_dir.mkdir(parents=True, exist_ok=True)
-    (settings.metrics_dir / "embedder_selection.json").write_text(
-        json.dumps({"winner": winner, "protocol_commit": "abc123"})
-    )
+    (settings.metrics_dir / "embedder_selection.json").write_text(json.dumps(selection))
 
 
 def build_indexes(settings: Settings, *names: str) -> None:
@@ -286,16 +304,28 @@ def build_indexes(settings: Settings, *names: str) -> None:
 
 
 class FakeRetrieval:
-    """Stands in for run_retrieval: writes test rankings (candidates gain 6 / 40)."""
+    """Stands in for run_retrieval: writes test rankings (candidates gain 6 / 40); raises for
+    retriever `fail_on`."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, fail_on: str | None = None) -> None:
         self.settings = settings
+        self.fail_on = fail_on
         self.calls: list[tuple[str, str, bool]] = []
+        self.reopen: list[bool] = []
 
     def __call__(
-        self, settings: Settings, split: str, modes: Any, retriever: str, final: bool = False
+        self,
+        settings: Settings,
+        split: str,
+        modes: Any,
+        retriever: str,
+        final: bool = False,
+        reopen: bool = False,
     ) -> dict[str, Any]:
         self.calls.append((split, retriever, final))
+        self.reopen.append(reopen)
+        if retriever == self.fail_on:
+            raise RuntimeError(f"{retriever} crashed")
         hits = BASE_Q if retriever == "base" else improved(6)
         write_rankings(settings, split, retriever, ranking_rows(hits, BASE_S))
         return {"retriever": retriever, "model_digest": f"d-{retriever}"}
@@ -394,10 +424,60 @@ def test_final_runs_once_then_needs_reopen(settings: Settings, fake_mlflow: Fake
         settings, "syn-hn", reopen=True, retrieval_fn=fake, views_fn=fake_views
     )
     assert again["reopened"] is True and again["reopened_at"]
-    previous = settings.metrics_dir / "final_test_retrieval.json.prev"
+    [previous] = settings.metrics_dir.glob("final_test_retrieval.json.*.prev")
     assert json.loads(previous.read_text()) == saved
+    assert fake.reopen == [False] * 3 + [True] * 2  # reopened without bge-base
     assert json.loads(path.read_text())["reopened"] is True
     assert fake_mlflow.runs == ["final-test-syn-hn", "final-test-syn-hn"]
+
+
+def test_final_refuses_a_model_that_is_not_the_selected_one(settings: Settings) -> None:
+    write_selection(settings, "syn-hn", digest="selected")
+    build_indexes(settings, "syn-hn")
+    manifest = settings.index_runs_dir / "syn-hn" / "manifest.json"
+    manifest.write_text(json.dumps({"model_digest": "retrained"}))
+    fake = FakeRetrieval(settings)
+    with pytest.raises(ValueError, match="not the selected 'selected'"):
+        pipeline.run_final(settings, "syn-hn", retrieval_fn=fake, views_fn=FakeViews())
+    assert not fake.calls
+
+
+def test_final_without_a_recorded_digest_checks_the_train_metrics(
+    settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_selection(settings, "syn-hn")  # written before selections recorded model_digest
+    build_indexes(settings, "syn-hn")
+    manifest = settings.index_runs_dir / "syn-hn" / "manifest.json"
+    manifest.write_text(json.dumps({"model_digest": "retrained"}))
+    train = settings.metrics_dir / "embedder" / "train-syn-hn.json"
+    train.parent.mkdir(parents=True)
+    train.write_text(json.dumps({"model_digest": "trained"}))
+    fake = FakeRetrieval(settings)
+    with pytest.raises(ValueError, match="not the selected 'trained'"):
+        pipeline.run_final(settings, "syn-hn", retrieval_fn=fake, views_fn=FakeViews())
+    assert "records no model_digest" in caplog.text and not fake.calls
+
+
+def test_final_failing_partway_needs_reopen(settings: Settings, fake_mlflow: FakeMlflow) -> None:
+    write_selection(settings, "syn-hn", digest="d")
+    build_indexes(settings, "syn-hn")
+    manifest = settings.index_runs_dir / "syn-hn" / "manifest.json"
+    manifest.write_text(json.dumps({"model_digest": "d"}))
+    crashing = FakeRetrieval(settings, fail_on="syn-hn")
+    with pytest.raises(RuntimeError, match="crashed"):
+        pipeline.run_final(settings, "syn-hn", retrieval_fn=crashing, views_fn=FakeViews())
+    assert not (settings.metrics_dir / "final_test_retrieval.json").exists()
+    assert rankings_path(settings, "test", "base").exists()  # base was scored (and seen)
+
+    fake = FakeRetrieval(settings)
+    with pytest.raises(FileExistsError, match="--reopen"):
+        pipeline.run_final(settings, "syn-hn", retrieval_fn=fake, views_fn=FakeViews())
+    assert not fake.calls
+    stats = pipeline.run_final(
+        settings, "syn-hn", reopen=True, retrieval_fn=fake, views_fn=FakeViews()
+    )
+    assert stats["reopened"] is True and fake.reopen == [True, True]
+    assert not list(settings.metrics_dir.glob("*.prev"))  # no earlier result file to keep
 
 
 def test_registrar_skips_without_sentence_transformers(

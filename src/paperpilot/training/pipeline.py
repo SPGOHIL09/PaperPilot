@@ -19,7 +19,6 @@
 import importlib.metadata
 import json
 import logging
-import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -36,14 +35,22 @@ from paperpilot.evaluation.pipeline import (
     _write_jsonl,
     _write_metrics,
     flatten_metrics,
+    keep_previous,
     mlflow_run,
+    prev_stamp,
     qasper_dir,
     rankings_path,
     retrieval_metrics_name,
 )
 from paperpilot.evaluation.qasper import split_path as qasper_split_path
 from paperpilot.evaluation.schema import EvalQuery
-from paperpilot.indexing.retrievers import BASE, HUB_MODELS, manifest_path, resolve_retriever
+from paperpilot.indexing.retrievers import (
+    BASE,
+    HUB_MODELS,
+    manifest_path,
+    read_manifest,
+    resolve_retriever,
+)
 from paperpilot.indexing.schema import Chunk
 from paperpilot.training import select, views
 from paperpilot.training.configs import EMBEDDER_CONFIGS, EmbedderConfig, config_digest
@@ -241,7 +248,7 @@ def run_embedder_data(
     )
 
     if dump_negatives > 0:
-        path = dump_path or Path("playground") / "negatives_audit.jsonl"
+        path = dump_path or settings.negatives_audit_path
         audit = negatives_audit(examples, meta, dump_negatives, settings.eval_seed)
         _write_jsonl(path, audit)
         stats = {**stats, "dump_path": str(path), "dumped": len(audit)}
@@ -302,6 +309,12 @@ def run_train(settings: Settings, config_name: str, train_fn: TrainFn = train) -
     `train_fn` is `trainer.train` (tests inject a fake one).
     """
     cfg = get_config(config_name)
+    if cfg.base_model != settings.embedding_model:
+        raise ValueError(
+            f"config {cfg.name!r} fine-tunes {cfg.base_model!r} but settings.embedding_model is "
+            f"{settings.embedding_model!r} (the model that mined the negatives and is the base "
+            "retriever); unset PAPERPILOT_EMBEDDING_MODEL or add a config for that model"
+        )
     path = examples_path(settings)
     if not path.exists():
         raise FileNotFoundError(f"{path} is missing; run `paperpilot embedder data` (dvc repro)")
@@ -455,6 +468,13 @@ def _train_metrics(settings: Settings, name: str) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def _model_digest(settings: Settings, name: str) -> str | None:
+    """Digest of retriever `name`'s model: from its index manifest, else `train-<name>.json`."""
+    manifest = read_manifest(settings.model_copy(update={"retriever": name})) or {}
+    digest = manifest.get("model_digest") or _train_metrics(settings, name).get("model_digest")
+    return str(digest) if digest else None
+
+
 def run_select(settings: Settings, registrar: Registrar = register_embedder) -> dict[str, Any]:
     """Compare every config with base on val, pick the winner by the pre-registered protocol
     (`training.select`), write `metrics/embedder_selection.json` and log/register it in MLflow.
@@ -482,6 +502,7 @@ def run_select(settings: Settings, registrar: Registrar = register_embedder) -> 
         results[name] = {
             "reference": False,
             "rankings_digest": _sha256([path]),
+            "model_digest": _model_digest(settings, name),
             "modes": table,
             "guardrails": select.guardrails(table),
             "eligible": eligible,
@@ -494,6 +515,7 @@ def run_select(settings: Settings, registrar: Registrar = register_embedder) -> 
             results[name] = {
                 "reference": True,
                 "rankings_digest": _sha256([path]),
+                "model_digest": _model_digest(settings, name),
                 "modes": table,
                 "guardrails": select.guardrails(table),
                 "eligible": False,
@@ -508,15 +530,14 @@ def run_select(settings: Settings, registrar: Registrar = register_embedder) -> 
         "configs": results,
         "winner": winner,
         "reason": reason,
+        "registered_version": None,
     }
-    metrics_path = _write_metrics(settings, SELECTION, stats)
 
     with mlflow_run(settings, "embedder", "select") as mlflow:
         mlflow.log_params({f"protocol.{k}": v for k, v in stats["protocol"].items()})
         mlflow.log_metrics(flatten_metrics({n: r["modes"] for n, r in results.items()}))
         mlflow.set_tag("winner", winner or "base")
         mlflow.set_tag("protocol_commit", stats["protocol_commit"] or "unknown")
-        mlflow.log_artifact(str(metrics_path))
         if winner is not None:
             train_stats = _train_metrics(settings, winner)
             gain = select.primary_gain(results[winner]["modes"])
@@ -530,6 +551,8 @@ def run_select(settings: Settings, registrar: Registrar = register_embedder) -> 
             model_dir = settings.models_dir / "embedder" / winner
             version = registrar(mlflow, settings, model_dir, CANDIDATE_ALIAS, tags)
             stats["registered_version"] = version
+        metrics_path = _write_metrics(settings, SELECTION, stats)  # after registration
+        mlflow.log_artifact(str(metrics_path))
     return stats
 
 
@@ -542,6 +565,42 @@ def _check_index(settings: Settings, name: str) -> None:
     if not path.is_file() and not (name == BASE and Path(resolved.qdrant_location).exists()):
         raise FileNotFoundError(
             f"no index for retriever {name!r}; run `paperpilot index --retriever {name}`"
+        )
+
+
+def final_test_outputs(settings: Settings) -> list[Path]:
+    """Test outputs on disk: if any exists, the final test ran or started (and was seen)."""
+    found = [settings.metrics_dir / f"{FINAL_TEST}.json"]
+    found += sorted(settings.metrics_dir.glob("final_test-*.json"))
+    found += sorted((settings.eval_dir / "rankings").glob("test-*.jsonl"))
+    return [p for p in found if p.exists()]
+
+
+def _check_selected_model(
+    settings: Settings, selection: dict[str, Any], candidate: str, selection_path: Path
+) -> None:
+    """Raise if the candidate's index (manifest `model_digest`) is not the selected model.
+
+    Selections written before the digest was recorded have none: warn and check against the
+    digest in `train-<candidate>.json` instead, when there is one."""
+    manifest = read_manifest(settings.model_copy(update={"retriever": candidate})) or {}
+    current = manifest.get("model_digest")
+    expected = selection.get("configs", {}).get(candidate, {}).get("model_digest")
+    if expected is None:
+        expected = _train_metrics(settings, candidate).get("model_digest")
+        log.warning(
+            "%s records no model_digest for %r: checking the index against %s",
+            selection_path,
+            candidate,
+            f"train-{candidate}.json" if expected else "nothing (unverified)",
+        )
+        if expected is None:
+            return
+    if current != expected:
+        raise ValueError(
+            f"the {candidate!r} index was built from model {current!r}, not the selected "
+            f"{expected!r} ({selection_path}): rebuild it from the selected model "
+            f"(`paperpilot index --retriever {candidate}`) or select again"
         )
 
 
@@ -559,10 +618,14 @@ def run_final(
 ) -> dict[str, Any]:
     """Score base and the selected `candidate` (and bge-base) on the test split, once.
 
-    Refuses a candidate that is not the recorded winner of `metrics/embedder_selection.json`
-    and a second run unless `reopen` (the previous file is kept as `.json.prev` and the new one
-    records `reopened`). Writes `metrics/final_test_retrieval.json`: per source/metric values,
-    diffs and paired CIs; no guardrails or winner logic, and nothing here feeds back into
+    Refuses a candidate that is not the recorded winner of `metrics/embedder_selection.json`,
+    or whose index was built from another model than the one selected (`model_digest`), and a
+    second run unless `reopen`. A run counts as started as soon as any test output exists
+    (`final_test_retrieval.json`, `metrics/final_test-*.json`, `data/eval/rankings/test-*.jsonl`),
+    so a run that failed partway also needs `reopen`. On reopen the previous files are kept as
+    `<name>.<timestamp>.prev` and the new result records `reopened`. Writes
+    `metrics/final_test_retrieval.json`: per source/metric values, diffs and paired CIs; no
+    guardrails or winner logic, and nothing here feeds back into
     selection. `retrieval_fn` defaults to `evaluation.pipeline.run_retrieval`.
 
     `report_only` holds the pre-registered query-format views (`training.views`: QASPER raw
@@ -583,16 +646,19 @@ def run_final(
         raise ValueError(
             f"{candidate!r} is not the selected embedder: {selection_path} records {winner!r}"
         )
-    out_path = settings.metrics_dir / f"{FINAL_TEST}.json"
-    previous = out_path.exists()
-    if previous and not reopen:
-        raise FileExistsError(
-            f"{out_path} exists: the test split is scored once. Pass --reopen to rerun it "
-            "(recorded in the file)"
-        )
     names = [BASE, candidate] + (list(REFERENCE_MODELS) if with_bge_base else [])
     for name in names:
         _check_index(settings, name)
+    _check_selected_model(settings, selection, candidate, selection_path)
+    out_path = settings.metrics_dir / f"{FINAL_TEST}.json"
+    started = final_test_outputs(settings)
+    previous = bool(started)
+    if previous and not reopen:
+        raise FileExistsError(
+            f"the final test already ran (or started): {', '.join(map(str, started[:3]))} "
+            "exist(s). The test split is scored once. Pass --reopen to rerun it (recorded in the "
+            "file; the old files are kept as .prev)"
+        )
     if retrieval_fn is None:
         from paperpilot.evaluation.pipeline import run_retrieval
 
@@ -600,7 +666,9 @@ def run_final(
 
     runs: dict[str, Any] = {}
     for name in names:
-        stats = retrieval_fn(settings, "test", SEARCH_MODES, retriever=name, final=True)
+        stats = retrieval_fn(
+            settings, "test", SEARCH_MODES, retriever=name, final=True, reopen=reopen
+        )
         runs[name] = {
             "model_digest": stats.get("model_digest"),
             "metrics": str(settings.metrics_dir / f"{retrieval_metrics_name('test', name)}.json"),
@@ -625,7 +693,8 @@ def run_final(
         }
         for name in names
     }
-    now = datetime.now(UTC).isoformat(timespec="seconds")
+    stamp = datetime.now(UTC)
+    now = stamp.isoformat(timespec="seconds")
     result: dict[str, Any] = {
         "split": "test",
         "candidate": candidate,
@@ -645,8 +714,8 @@ def run_final(
         "reopened_at": now if previous else None,
         "note": "test results are reported only; they never feed back into selection",
     }
-    if previous:
-        shutil.copyfile(out_path, out_path.with_name(out_path.name + ".prev"))
+    if out_path.exists():
+        keep_previous(out_path, prev_stamp(stamp))
     metrics_path = _write_metrics(settings, FINAL_TEST, result)
     with mlflow_run(settings, "embedder", f"final-test-{candidate}") as mlflow:
         mlflow.log_params({"candidate": candidate, "references": ",".join(names[2:])})

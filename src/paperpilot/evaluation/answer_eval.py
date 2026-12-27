@@ -408,6 +408,8 @@ def run_answer_eval(
     prompt_version: str | None = None,
     judge_version: str | None = None,
     faithful_version: str | None = None,
+    *,
+    final: bool = False,
 ) -> dict[str, Any]:
     """Generate and judge answers, write the metrics and rows, and log to MLflow.
 
@@ -418,8 +420,11 @@ def run_answer_eval(
     `settings.judge_faithful_version`. The retriever is `settings.retriever` (a non-base one
     is never the default run). `cache_only`: no LLM calls at all; generations and
     verdicts missing from the caches are None and counted.
-    `rag` / `judge_llm` replace the real pipeline and judge (tests).
+    `rag` / `judge_llm` replace the real pipeline and judge (tests). The test split is held out
+    for the final evaluation: it needs `final=True`.
     """
+    if split == "test" and not final:
+        raise ValueError("the test split is held out for the final evaluation: pass final=True")
     unknown = set(contexts) - set(CONTEXTS)
     if unknown or not contexts:
         raise ValueError(f"contexts must be among {CONTEXTS}, got {list(contexts)}")

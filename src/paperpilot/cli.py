@@ -385,13 +385,21 @@ def eval_retrieval(
     mode: Annotated[str, typer.Option(help="dense, bm25, hybrid or all.")] = "all",
     retriever: RetrieverOption = None,
     final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
+    reopen: Annotated[
+        bool,
+        typer.Option(
+            "--reopen",
+            help="With --final: rerun a test split already scored for this retriever "
+            "(recorded; the old files are kept as .prev).",
+        ),
+    ] = False,
 ) -> None:
     """Score retrieval on a split: Recall@5 (hit rate), MRR@10, nDCG@10 with 95% CIs.
 
     The base retriever writes metrics/eval_retrieval.json (the DVC metric) on val; others write
     metrics/embedder/eval-<split>-<name>.json; test runs (--final) write
-    metrics/final_test-<name>.json. Per-query rankings go to
-    data/eval/rankings/<split>-<retriever>.jsonl."""
+    metrics/final_test-<name>.json, once per retriever (--reopen to rerun). Per-query rankings
+    go to data/eval/rankings/<split>-<retriever>.jsonl."""
     from rich.console import Console
     from rich.table import Table
 
@@ -399,11 +407,23 @@ def eval_retrieval(
 
     _check_split(split)
     _check_final(split, final)
+    if reopen and not final:
+        raise typer.BadParameter("--reopen only applies to --final test runs", param_hint="reopen")
     if mode not in ("dense", "bm25", "hybrid", "all"):
         raise typer.BadParameter("mode must be dense, bm25, hybrid or all")
     modes = pipeline.SEARCH_MODES if mode == "all" else (mode,)
     settings = _with_retriever(retriever)
-    stats = pipeline.run_retrieval(settings, split, modes, final=final)  # type: ignore[arg-type]
+    try:
+        stats = pipeline.run_retrieval(
+            settings,
+            split,  # type: ignore[arg-type]
+            modes,  # type: ignore[arg-type]
+            final=final,
+            reopen=reopen,
+        )
+    except FileExistsError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
 
     def cell(m: dict[str, Any]) -> str:
         return f"{m['mean']:.3f} [{m['ci_low']:.3f}, {m['ci_high']:.3f}]"
@@ -520,6 +540,7 @@ def eval_answers(
         prompt_version=prompt_version,
         judge_version=judge_version,
         faithful_version=faithful_version,
+        final=final,
     )
 
     def cell(m: dict[str, Any]) -> str:
@@ -744,8 +765,12 @@ def embedder_data(
         ),
     ] = 0,
     dump_path: Annotated[
-        Path, typer.Option(help="Where --dump-negatives writes (git-ignored playground/).")
-    ] = Path("playground/negatives_audit.jsonl"),
+        Path | None,
+        typer.Option(
+            help="Where --dump-negatives writes. Default: settings.negatives_audit_path "
+            "(git-ignored playground/)."
+        ),
+    ] = None,
 ) -> None:
     """Training examples with mined hard negatives -> data/train/embedder/examples.jsonl."""
     from paperpilot.training import pipeline

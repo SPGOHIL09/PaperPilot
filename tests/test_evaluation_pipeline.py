@@ -761,8 +761,51 @@ def test_base_test_run_never_overwrites_the_val_metric(
     stats = pipeline.run_retrieval(settings, "test", ("dense",), final=True)
     assert json.loads(val_metric.read_text()) == {"split": "val"}
     saved = settings.metrics_dir / "final_test-base.json"
-    assert json.loads(saved.read_text()) == stats
+    assert json.loads(saved.read_text()) == stats and stats["reopened"] is False
     assert (settings.eval_dir / "rankings" / "test-base.jsonl").exists()
+
+
+def test_test_split_is_scored_once_unless_reopened(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_val(settings)
+    write_digest(settings, "index", pipeline._sha256([settings.chunks_path]))
+    pipeline.split_path(settings, "test").write_text(
+        pipeline.split_path(settings, "val").read_text()
+    )
+    loads: list[str] = []
+
+    def load(s: Settings) -> FakeRetriever:
+        loads.append(s.retriever)
+        return FakeRetriever()
+
+    monkeypatch.setattr("paperpilot.indexing.pipeline.load_retriever", load)
+
+    @contextmanager
+    def fake_run(settings: Settings, experiment: str, run_name: str) -> Iterator[FakeMlflow]:
+        yield FakeMlflow()
+
+    monkeypatch.setattr(pipeline, "mlflow_run", fake_run)
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+    first = pipeline.run_retrieval(settings, "test", ("dense",), final=True)
+    saved = settings.metrics_dir / "final_test-base.json"
+
+    runner = CliRunner()
+    refused = runner.invoke(app, ["eval", "retrieval", "--split", "test", "--final"])
+    assert refused.exit_code == 1 and "--reopen" in refused.output
+    assert json.loads(saved.read_text()) == first and loads == ["base"]
+    no_final = runner.invoke(app, ["eval", "retrieval", "--split", "val", "--reopen"])
+    assert no_final.exit_code != 0 and loads == ["base"]
+
+    ok = runner.invoke(
+        app, ["eval", "retrieval", "--split", "test", "--final", "--reopen", "--mode", "dense"]
+    )
+    assert ok.exit_code == 0, ok.output
+    again = json.loads(saved.read_text())
+    assert again["reopened"] is True and again["reopened_at"]
+    [prev] = settings.metrics_dir.glob("final_test-base.json.*.prev")
+    assert json.loads(prev.read_text()) == first
+    assert len(list((settings.eval_dir / "rankings").glob("test-base.jsonl.*.prev"))) == 1
 
 
 def test_retrieval_metrics_names() -> None:
@@ -780,7 +823,7 @@ def test_eval_retrieval_test_split_needs_final(
     monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
 
     def fake_run_retrieval(
-        s: Settings, split: str, modes: Any, final: bool = False
+        s: Settings, split: str, modes: Any, final: bool = False, reopen: bool = False
     ) -> dict[str, Any]:
         assert final == (split == "test")
         calls.append((split, s.retriever))
