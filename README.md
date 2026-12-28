@@ -4,7 +4,7 @@
 
 Ask questions like *"How does LoRA differ from prefix tuning, and which works better on small models?"* and get answers grounded in arXiv papers, with citations.
 
-The point of the project: a RAG system whose retriever is fine-tuned on the domain and measured honestly. PaperPilot fine-tunes its own retriever (the hypothesis was that off-the-shelf embedding models struggle with dense ML jargon; Part 5 did not isolate that, it measured the gain on the [QASPER](https://allenai.org/data/qasper) benchmark and what part of it is the query format), and is built to ship with experiment tracking, evaluation gates in CI/CD, deployment and monitoring.
+The point of the project: a RAG system whose retriever is fine-tuned on the domain and measured honestly. PaperPilot fine-tunes its own retriever (the hypothesis was that off-the-shelf embedding models struggle with dense ML jargon; Part 5 did not isolate that, it measured the gain on the [QASPER](https://allenai.org/data/qasper) benchmark and what part of it is the query format) and a cross-encoder reranker (Part 6, where most of the gain turned out to need no training), and is built to ship with experiment tracking, evaluation gates in CI/CD, deployment and monitoring.
 
 ## Architecture
 
@@ -35,7 +35,7 @@ flowchart LR
 | 3 | [Evaluation dataset](docs/parts/03-eval-dataset.md): QASPER + LLM-written synthetic questions (4,205), split by paper, retrieval metrics with bootstrap CIs, first baseline | ✅ |
 | 4 | [Baseline RAG pipeline](docs/parts/04-rag-baseline.md): dense top-5 + qwen2.5:7b with `[n]` citations; answer quality vs oracle context (strict correctness 0.445 vs 0.625 with `correct-v2`, gap +0.180 [0.111, 0.246]; 0.600 vs 0.720 with the lenient `correct-v1`; retrieval is the lever), judge audit (`correct-v1` failed the pre-set 24/30 bar, `correct-v2` passed narrowly; audit labels are 29/30 by Claude, faithfulness judge not audited), faithfulness-judge bug found in review and fixed, null prompt-tuning result under a pre-registered protocol; runs logged to MLflow | ✅ |
 | 5 | [Fine-tune the embedding model](docs/parts/05-finetune-embedder.md): four bge-small variants (synthetic vs QASPER-train questions, in-batch vs mined hard negatives) chosen by a pre-registered rule; winner `qtr-hn` lifts dense Recall@5 on 1,284 held-out QASPER test questions from 0.548 to 0.712 (+0.164 [0.139, 0.189]), only about a third of the val gain is shown to be better question-to-passage matching (the model also partly learned the `(paper: title)` query format; the rest is not shown to be anything else); end-to-end strict correctness +0.033 [-0.021, 0.087], not significant; `base` stays the default retriever until Part 8 | ✅ |
-| 6 | Fine-tune a reranker *(stretch)* | ⬜ |
+| 6 | [Cross-encoder reranker](docs/parts/06-reranker.md): reranks the `base` dense top 50; three candidates (off-the-shelf `ms-minilm` and `bge-rr-base`, and `ft-minilm`, `ms-minilm` fine-tuned on 1,882 QASPER-train questions) chosen by a pre-registered rule with a new p95 latency limit (`bge-rr-base` failed it at 1.38 s); winner `ft-minilm` lifts Recall@5 on 1,284 held-out QASPER test questions from 0.548 to 0.842 (+0.294 [0.262, 0.326]) at p95 0.178 s per query, but the off-the-shelf cross-encoder alone gives +0.189 on test (64% of the gain) and on val only about 40% of fine-tuning's extra is shown to be question-to-passage matching (the rest is the query template and QASPER's label habits); val end-to-end strict correctness +0.168 [0.103, 0.231] with the unsupported-answer guardrail failing on interval width; registered as a candidate, `none` stays the default reranker until Part 8 | ✅ |
 | 7 | Serving: FastAPI, Docker Compose, UI | ⬜ |
 | 8 | CI/CD with evaluation gate & model promotion | ⬜ |
 | 9 | Cloud deployment | ⬜ |
@@ -52,20 +52,32 @@ they fit together.
 
 Test split, dense search. Retrieval metrics are on the 1,284 QASPER test questions (404 papers);
 answer correctness (`correctness_strict`, judge `correct-v2`) is on 200 test questions. Details and
-caveats in [the Part 5 write-up](docs/parts/05-finetune-embedder.md#results).
+caveats in [the Part 5 write-up](docs/parts/05-finetune-embedder.md#results) and
+[the Part 6 write-up](docs/parts/06-reranker.md#results).
 
-| Retriever | Recall@5 | MRR@10 | nDCG@10 | Answer correctness (strict, n=200) |
-|-----------|----------|--------|---------|--------------------|
-| bge-small (baseline, the default) | 0.548 | 0.356 | 0.383 | 0.463 |
-| bge-small fine-tuned (`qtr-hn`, candidate) | **0.712** (+0.164 [0.139, 0.189]) | 0.503 (+0.147) | 0.532 (+0.149) | 0.495 (+0.033 [-0.021, 0.087], not significant) |
+| Retrieval setup | Recall@5 | MRR@10 | nDCG@10 | p95 reranker latency (50 candidates, MPS) | Answer correctness (strict, n=200) |
+|-----------|----------|--------|---------|------|--------------------|
+| bge-small (baseline, the default) | 0.548 | 0.356 | 0.383 | - | 0.463 |
+| bge-small fine-tuned (`qtr-hn`, candidate) | **0.712** (+0.164 [0.139, 0.189]) | 0.503 (+0.147) | 0.532 (+0.149) | - | 0.495 (+0.033 [-0.021, 0.087], not significant) |
+| bge-small top 50 + fine-tuned cross-encoder reranker (`ft-minilm`, candidate) | **0.842** (+0.294 [0.262, 0.326]) | 0.662 (+0.306) | 0.657 (+0.274) | 0.178 s | 0.588 (+0.125 [0.057, 0.191]; report-only run, the `unsupported_answer` guardrail still fails on interval width) |
 
-Read it with these caveats: every QASPER query ends in `(paper: "<title>")`. Without that suffix
+The reranker row is measured against the baseline row on the same candidates (the `base` top 50),
+not on top of `qtr-hn`; whether the two stack was not run. In the reranker row, an off-the-shelf
+`ms-minilm` alone gives +0.189 [0.160, 0.219] and the larger `bge-reranker-base` +0.103 but at 1.37 s
+p95; the off-the-shelf share is 64% of the test gain (53% on val, global, full query; about two
+thirds only when it reads the raw question within the stage-1 paper). The `ft-minilm` answer figure is
+the same 200 test questions as the other rows (on val: strict correctness 0.445 to 0.613, +0.168
+[0.103, 0.231], with the unsupported-answer guardrail failing on interval width). Both fine-tuned
+rows are in-distribution for QASPER's query format.
+
+Read the embedder row with these caveats: every QASPER query ends in `(paper: "<title>")`. Without that suffix
 the whole-index gain is +0.006 [-0.009, 0.020], but that view sits at a floor (Recall@5 about 0.15
 for every model). On val, about a third of the +0.152 is a within-paper question-to-passage gain; the
 test two-stage view (paper found with the full query, passages ranked with the raw question,
 +0.075) is an upper bound for that part. The answer-side unsupported-answer
 guardrail did not pass on test (interval too wide at n=200). Future work is listed in the
-[Part 5 doc](docs/parts/05-finetune-embedder.md#future-work).
+[Part 5 doc](docs/parts/05-finetune-embedder.md#future-work) and the
+[Part 6 doc](docs/parts/06-reranker.md#future-work).
 
 ## Quickstart
 
@@ -74,7 +86,7 @@ make install            # uv sync --extra ml + pre-commit hooks
 cp .env.example .env    # defaults use local Ollama: ollama pull qwen2.5:7b llama3.1:8b (Groq key optional)
 uv run paperpilot info  # show active config
 make check              # lint + typecheck + tests
-uv run dvc repro        # rebuild the pipeline: ingest -> chunk -> index
+uv run dvc repro        # rebuild the pipeline: ingest -> chunk -> index (Part 6's stages were run by hand and recorded with `dvc commit`; only the `@qtr-hn` view-(c) stages have no lock entry, so a repro of them runs view (c). Retraining `ft-minilm` gives a new weights digest, and `reranker final` then refuses the old selection until `reranker select` is rerun)
 uv run dvc metrics show # corpus, chunk and index statistics
 uv run paperpilot search "How are the LoRA matrices initialized?"
 ```

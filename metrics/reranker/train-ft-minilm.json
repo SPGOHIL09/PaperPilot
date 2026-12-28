@@ -1,0 +1,140 @@
+{
+  "name": "ft-minilm",
+  "config": {
+    "name": "ft-minilm",
+    "base": "ms-minilm",
+    "lr": 2e-05,
+    "epochs": 2,
+    "batch_size": 16,
+    "warmup_ratio": 0.1,
+    "weight_decay": 0.01,
+    "seed": 13,
+    "evals_per_epoch": 4
+  },
+  "config_digest": "0f2da821701f",
+  "report_only": false,
+  "seed": 13,
+  "device": "mps",
+  "negatives_per_query": 7,
+  "max_length": 512,
+  "examples": 1882,
+  "dev_queries": 210,
+  "pairs": 15728,
+  "positive_pairs": 2554,
+  "pos_weight": 5.1582,
+  "eval_steps": 246,
+  "steps": 1966,
+  "seconds": 732.8,
+  "loss_curve": [
+    {
+      "step": 246,
+      "loss": 0.9333
+    },
+    {
+      "step": 492,
+      "loss": 0.7273
+    },
+    {
+      "step": 738,
+      "loss": 0.648
+    },
+    {
+      "step": 984,
+      "loss": 0.5995
+    },
+    {
+      "step": 1230,
+      "loss": 0.5321
+    },
+    {
+      "step": 1476,
+      "loss": 0.5686
+    },
+    {
+      "step": 1722,
+      "loss": 0.5703
+    }
+  ],
+  "dev_curve": [
+    {
+      "step": 0,
+      "epoch": 0.0,
+      "ndcg@10": 0.8428,
+      "mrr@10": 0.7984,
+      "map": 0.7818
+    },
+    {
+      "step": 246,
+      "epoch": 0.2503,
+      "ndcg@10": 0.8766,
+      "mrr@10": 0.8404,
+      "map": 0.8282
+    },
+    {
+      "step": 492,
+      "epoch": 0.5005,
+      "ndcg@10": 0.8716,
+      "mrr@10": 0.8335,
+      "map": 0.8204
+    },
+    {
+      "step": 738,
+      "epoch": 0.7508,
+      "ndcg@10": 0.8799,
+      "mrr@10": 0.8446,
+      "map": 0.8324
+    },
+    {
+      "step": 984,
+      "epoch": 1.001,
+      "ndcg@10": 0.895,
+      "mrr@10": 0.8666,
+      "map": 0.8526
+    },
+    {
+      "step": 1230,
+      "epoch": 1.2513,
+      "ndcg@10": 0.894,
+      "mrr@10": 0.8662,
+      "map": 0.8514
+    },
+    {
+      "step": 1476,
+      "epoch": 1.5015,
+      "ndcg@10": 0.8941,
+      "mrr@10": 0.8661,
+      "map": 0.8512
+    },
+    {
+      "step": 1722,
+      "epoch": 1.7518,
+      "ndcg@10": 0.898,
+      "mrr@10": 0.87,
+      "map": 0.8569
+    },
+    {
+      "step": 1966,
+      "epoch": 2.0,
+      "ndcg@10": 0.8981,
+      "mrr@10": 0.8703,
+      "map": 0.857
+    }
+  ],
+  "dev_note": "QASPER-train dev slice, step 0 = the base model; picks the kept checkpoint (best dev nDCG@10), never a configuration",
+  "best_step": 1966,
+  "overfit": false,
+  "model_dir": "models/reranker/ft-minilm",
+  "model_digest": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+  "digests": {
+    "base_model": "821d1aa69520101d6e0737f78a042ae25b19e5cb9160701909d10434f4aeb0ae",
+    "examples": "cc7c891a9ddc66c562ed48eca994f508289492b05bce2339efb49de1d7577f7f",
+    "dev": "979c6c5cce7dad5175bec05764fd3c7b11db65778446fd0e3ac5de803634df05"
+  },
+  "versions": {
+    "torch": "2.15.0",
+    "transformers": "5.27.0",
+    "sentence-transformers": "6.3.0",
+    "datasets": "5.2.0",
+    "accelerate": "1.16.0"
+  }
+}

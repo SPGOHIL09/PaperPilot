@@ -242,7 +242,10 @@ def test_compare_answers_reports_retrievers_and_writes_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, b = runs()
-    for name, rows, metrics in (("a", a, meta()), ("b", b, meta(retriever="ft-v1"))):
+    for name, rows, metrics in (
+        ("a", a, meta()),
+        ("b", b, meta(retriever="ft-v1", reranker="ms-minilm")),
+    ):
         (tmp_path / name).mkdir()
         (tmp_path / name / "answers.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         (tmp_path / name / "metrics.json").write_text(json.dumps(metrics))
@@ -253,8 +256,10 @@ def test_compare_answers_reports_retrievers_and_writes_json(
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
     assert "retriever: A=base, B=ft-v1" in result.stdout  # A predates Part 5: base
+    assert "reranker: A=none, B=ms-minilm" in result.stdout  # A predates Part 6: none
     saved = json.loads(out.read_text())
     assert saved["retriever"] == {"a": "base", "b": "ft-v1"}
+    assert saved["reranker"] == {"a": "none", "b": "ms-minilm"}
     assert "correctness_strict" in saved["primary"] and "guardrails" in saved
 
 

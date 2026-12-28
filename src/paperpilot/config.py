@@ -62,6 +62,16 @@ class Settings(BaseSettings):
     # metrics/embedder_selection.json. None: `git rev-parse HEAD` at selection time.
     protocol_commit: str | None = None
 
+    # Reranker (Part 6). "none" = no reranking; otherwise the name of a reranker config.
+    reranker: str = "none"
+    rerank_candidates: int = 50  # candidates the retriever passes to the reranker
+    rerank_batch_size: int = 64
+    rerank_max_length: int = 512  # max tokens of a (query, chunk) pair
+    reranker_negatives: int = 7  # negatives per positive in reranker training groups
+    reranker_dev_share: float = 0.1  # share of QASPER-train papers held out for dev
+    # Where `reranker data --dump-negatives N` writes the blind (query, passage) audit items.
+    reranker_audit_path: Path = Path("playground/reranker_audit.jsonl")
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
@@ -132,6 +142,18 @@ class Settings(BaseSettings):
     @property
     def train_dir(self) -> Path:
         return self.data_dir / "train" / "embedder"
+
+    @property
+    def reranker_models_dir(self) -> Path:
+        return self.models_dir / "reranker"
+
+    @property
+    def reranker_train_dir(self) -> Path:
+        return self.data_dir / "train" / "reranker"
+
+    @property
+    def rerank_dir(self) -> Path:
+        return self.data_dir / "rerank"
 
     @property
     def index_runs_dir(self) -> Path:

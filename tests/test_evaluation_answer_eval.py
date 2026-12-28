@@ -313,8 +313,9 @@ def test_dvc_stage_command_is_the_default_run(
 ) -> None:
     args = _dvc_args()
     for flag in ("--split", "--sample", "--k", "--mode", "--prompt-version", "--judge-version",
-                 "--faithful-version", "--retriever"):  # fmt: skip
+                 "--faithful-version", "--retriever", "--reranker"):  # fmt: skip
         assert flag in args  # every default pinned, so a changed setting cannot move the stage
+    assert args[args.index("--reranker") + 1] == answer_eval.DEFAULT_RUN.reranker == "none"
     assert args[args.index("--faithful-version") + 1] == answer_eval.DEFAULT_RUN.faithful_version
     assert args[args.index("--judge-version") + 1] == answer_eval.DEFAULT_RUN.correct_version
     assert args[args.index("--retriever") + 1] == answer_eval.DEFAULT_RUN.retriever == "base"
@@ -344,6 +345,7 @@ def test_settings_defaults_are_the_default_run() -> None:
     assert fields["top_k"].default == default.k
     assert fields["rag_search_mode"].default == default.mode
     assert fields["retriever"].default == default.retriever
+    assert fields["reranker"].default == default.reranker == "none"
 
 
 @pytest.mark.parametrize(
@@ -357,6 +359,7 @@ def test_settings_defaults_are_the_default_run() -> None:
         ({"llm_model": "groq/llama-3.3-70b-versatile"}, "-gen_groq_llama-3.3-70b-versatile"),
         ({"judge_model": "ollama_chat/qwen2.5:7b"}, "-judge_ollama_chat_qwen2.5_7b"),
         ({"retriever": "ft-v1"}, "-ret_ft-v1"),
+        ({"reranker": "ms-minilm"}, "-rr_ms-minilm"),
     ],
 )
 def test_only_the_default_run_is_default(change: dict[str, Any], suffix: str | None) -> None:
@@ -394,6 +397,29 @@ def test_fine_tuned_retriever_never_writes_the_dvc_outputs(
 
     base = answer_eval.run_answer_eval(settings, "val", rag=rag(settings), judge_llm=FakeJudge())
     assert base["retriever"] == "base" and base["model_digest"] is None  # legacy: no manifest
+    assert (settings.metrics_dir / "eval_answers.json").exists()
+
+
+def test_reranked_run_never_writes_the_dvc_outputs(
+    settings: Settings, fake_mlflow: dict[str, Any]
+) -> None:
+    from paperpilot.reranking.names import HUB_RERANKERS
+
+    models = settings.data_dir.parent / "models"  # not the repo's models/ (no fetched copy)
+    rr = settings.model_copy(update={"reranker": "ms-minilm", "models_dir": models})
+    stats = answer_eval.run_answer_eval(rr, "val", rag=rag(rr), judge_llm=FakeJudge())
+    hub, revision = HUB_RERANKERS["ms-minilm"]
+    assert stats["run"] == "val-baseline-rag-v1-k5-dense-rr_ms-minilm"
+    assert stats["reranker"] == "ms-minilm" and stats["reranker_digest"] == f"{hub}@{revision}"
+    assert not (settings.metrics_dir / "eval_answers.json").exists()
+    assert not (settings.rag_dir / "answers_val.jsonl").exists()
+    assert (settings.rag_dir / "runs" / stats["run"] / "metrics.json").exists()
+    assert fake_mlflow["params"]["reranker"] == "ms-minilm"
+    assert fake_mlflow["reranker_digest"] == stats["reranker_digest"]
+
+    default = answer_eval.run_answer_eval(settings, "val", rag=rag(settings), judge_llm=FakeJudge())
+    assert default["run"] == "val-baseline-rag-v1-k5-dense"  # unchanged by Part 6
+    assert default["reranker"] == "none" and default["reranker_digest"] is None
     assert (settings.metrics_dir / "eval_answers.json").exists()
 
 
