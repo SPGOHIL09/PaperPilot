@@ -266,5 +266,9 @@ def test_cli_bundle_not_a_directory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_cli_bundle_help_mentions_index_size() -> None:
-    result = CliRunner().invoke(serving_cli.serve_app, ["bundle", "--help"])
-    assert "--with-index" in result.output and "1.1 GB" in result.output
+    # Inspect the option's help string: the rendered --help is colour-wrapped on CI.
+    import typer.main
+
+    command = typer.main.get_command(serving_cli.serve_app)
+    params = {p.name: p for p in command.commands["bundle"].params}  # type: ignore[attr-defined]
+    assert "1.1 GB" in (params["with_index"].help or "")
