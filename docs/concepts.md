@@ -2010,8 +2010,8 @@ for pulls and for attack surface, and it is dominated by what you install. Part 
   read-only at `/bundle` (13.10); keys are passed as environment variables at run time.
 
 Measured: 1.58 GB on arm64 and 1.68 GB on amd64 (emulated), uncompressed filesystem, against a
-2.0 GB target; `/health` answered 200 in about 1 s with an empty bundle. The CI amd64 number is
-pending the PR's run; the CI job fails above 2.0 GB and asserts that `/health` answers within 15 s
+2.0 GB target; `/health` answered 200 in about 1 s with an empty bundle. The CI amd64 image is
+1.71 GB; the CI job fails above 2.0 GB and asserts that `/health` answers within 15 s
 of the API container start. Honest limit: the base image and uv are pinned by **tag**
 (`python:3.12.16-slim-bookworm`, uv 0.13.10), not by digest, so a re-tagged upstream image could
 change a rebuild.

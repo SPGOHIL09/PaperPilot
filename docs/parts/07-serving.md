@@ -7,8 +7,8 @@ bundle bullets (marked as added later). Everything after the Protocol was writte
 `6e709c1` is recorded as `protocol_commit` in `metrics/serving/*.json` (the code takes it from the
 commit that added this file, so later edits do not move it).
 
-**Status: done on this branch.** One number is still open: the CI amd64 image size (C1), which
-exists only after the PR's CI run. The reranked MPS benchmark file was rerun on the final code
+**Status: done on this branch.** Every number is in: the CI amd64 image size (C1) came from the PR's CI run
+(1.71 GB). The reranked MPS benchmark file was rerun on the final code
 (commit `528287a`); the other metrics files were written earlier and say
 `app_git_commit: "unknown"` (see Results).
 
@@ -385,8 +385,8 @@ explain (CPU contention between threads is a guess).
 | ID | Check | Result | Status |
 |---|---|---|---|
 | C1, local | image size (uncompressed filesystem), non-root, `/health` with an empty bundle | **1.58 GB** (arm64), **1.68 GB** (amd64, emulated); uid 10001 verified; `/health` 200 in about 1 s | under 2.0 GB, pass locally |
-| C1, CI amd64 | the PR's `docker` job (fails above 2.0 GB; asserts `/health` within 15 s of the API container start) | **pending**: exists only after the PR's CI run | open |
-| C2 | `paperpilot serve smoke` natively (with the reranker) and in the container | all checks pass, including a streamed answer whose citations resolve to the streamed passages | native and local container: pass; the CI compose smoke (part of the protocol's C2) is pending the PR run, and CI itself only checks `/health`, `/ready` 503 and `docker compose config` |
+| C1, CI amd64 | the PR's `docker` job (fails above 2.0 GB; asserts `/health` within 15 s of the API container start) | **1.71 GB** (CI run of PR #7), non-root uid 10001, `/health` within 15 s and `/ready` 503 asserted and passing | pass |
+| C2 | `paperpilot serve smoke` natively (with the reranker) and in the container | all checks pass, including a streamed answer whose citations resolve to the streamed passages | native and local container: pass; the CI compose job passed on the PR run but only checks `/health`, `/ready` 503 and `docker compose config`, not the full smoke |
 | F1 | clean `git clone`, the bundle fetched with `serve fetch`, Compose, `serve push-index`, host Ollama, a streamed cited answer | smoke OK incl. the streamed cited answer; container non-root; UI page served | reached a streamed, cited answer, **with a deviation**: the vectors came from this Mac's embedded index, not the bundle (same Mac) |
 
 Details worth knowing:
@@ -417,8 +417,8 @@ Details worth knowing:
 | L2 | pass on MPS (209.0 ms); CPU 976 ms, not flagged |
 | L3 | **miss** (6,261 ms against 2,500 ms) |
 | L4, L5 | reported |
-| C1 | local pass; CI number pending |
-| C2 | native smoke and a local container smoke pass; the CI compose smoke is pending (PR run) |
+| C1 | pass: local 1.58 GB arm64 / 1.68 GB amd64 (emulated); CI amd64 1.71 GB |
+| C2 | native smoke and a local container smoke pass; the CI compose job (health 200, ready 503, compose config) passes; it does not run the full smoke |
 | F1 | reached a streamed, cited answer, with a deviation: the vectors came from this Mac's embedded index, not the bundle (same Mac) |
 
 ## Limits (what this does not show)
@@ -582,7 +582,7 @@ I report that as a miss instead of moving the limit."
 - *What is in your image, and why is it small?* Locked dependencies exported from `uv.lock`, with
   the CUDA torch wheels swapped for the CPU wheel, mlflow, datasets and ingest parsers pruned, and
   torch's test and include folders removed; multi-stage so build tools stay out. 1.58 GB (arm64)
-  and 1.68 GB (amd64, emulated) against a 2.0 GB target; the CI number is pending. The image runs
+  and 1.68 GB (amd64, emulated) locally, and 1.71 GB amd64 in CI, against a 2.0 GB target. The image runs
   as uid 10001; Compose adds a read-only filesystem and drops all capabilities.
 - *How does a new machine run it?* `serve fetch` the private bundle (every sha256 and weights
   digest verified), `docker compose up`, seed the vectors, point at an LLM. I proved it on a clean
