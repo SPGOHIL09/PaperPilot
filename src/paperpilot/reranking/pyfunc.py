@@ -19,9 +19,12 @@ class CrossEncoderPyfunc(PythonModel):
         import torch
         from sentence_transformers import CrossEncoder
 
+        from paperpilot.utils.device import resolve_device
+
         self._model = CrossEncoder(
             context.artifacts["model"],
             max_length=self.max_length,
+            device=resolve_device(),
             activation_fn=torch.nn.Identity(),
         )
 

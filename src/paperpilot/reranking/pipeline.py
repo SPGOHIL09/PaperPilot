@@ -56,15 +56,14 @@ Registrar = Callable[[Any, Settings, Path, str, dict[str, str]], str | None]
 def protocol_commit(settings: Settings) -> tuple[str | None, str]:
     """(commit, where it came from) of the pre-registered protocol.
 
-    `settings.protocol_commit` (PAPERPILOT_PROTOCOL_COMMIT) if set; else the last commit that
-    touched docs/parts/06-reranker.md (`git log -1 --format=%H -- <doc>`), never HEAD. Note the
-    fallback moves when the doc is edited and committed later (e.g. results): set the variable
-    then to keep the protocol commit itself."""
+    `settings.protocol_commit` (PAPERPILOT_PROTOCOL_COMMIT) if set; else the commit that added
+    docs/parts/06-reranker.md (`git log --diff-filter=A --format=%H -- <doc>`, the oldest if it
+    was added more than once), never HEAD: later edits of the doc (results) do not move it."""
     if settings.protocol_commit:
         return settings.protocol_commit, "PAPERPILOT_PROTOCOL_COMMIT"
     try:
         out = subprocess.run(
-            ["git", "log", "-1", "--format=%H", "--", f":(top){PROTOCOL_DOC}"],
+            ["git", "log", "--diff-filter=A", "--format=%H", "--", f":(top){PROTOCOL_DOC}"],
             capture_output=True,
             text=True,
             check=True,
@@ -72,8 +71,10 @@ def protocol_commit(settings: Settings) -> tuple[str | None, str]:
         )
     except (OSError, subprocess.SubprocessError):
         return None, "unknown"
-    commit = out.stdout.strip()
-    return (commit, f"git log -1 -- {PROTOCOL_DOC}") if commit else (None, "unknown")
+    commits = out.stdout.split()
+    if not commits:
+        return None, "unknown"
+    return commits[-1], f"git log --diff-filter=A -- {PROTOCOL_DOC}"
 
 
 # ---------- registration ----------
@@ -152,11 +153,14 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
     `metrics/reranker_selection.json` and log/register it in MLflow (see the module docstring).
 
     Raises unless every reranker was scored on the same candidates (one candidates digest, equal
-    to the current candidates file) with the weights now in `models/reranker/<name>`.
+    to the current candidates file) with the weights now in `models/reranker/<name>`, the
+    `none` rows are the ones the candidates run wrote, and an existing selection file records
+    the same protocol commit as this run would.
     `registrar` registers the winner (tests inject a fake one)."""
     split: Split = "val"
     none_path = evaluate.rows_path(settings, split, STAGE1, NONE)
     cand_path = evaluate.candidates_path(settings, split, STAGE1)
+    cand_metrics = evaluate.metrics_path(settings, split, STAGE1, evaluate.CANDIDATES)
     inputs = {
         rr: (
             evaluate.metrics_path(settings, split, STAGE1, rr),
@@ -164,7 +168,7 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
         )
         for rr in GRID
     }
-    missing = [p for p in (cand_path, none_path) if not p.exists()]
+    missing = [p for p in (cand_path, none_path, cand_metrics) if not p.exists()]
     stages = [f"rerank_candidates@{STAGE1}"] if missing else []
     for rr, paths in inputs.items():
         absent = [p for p in paths if not p.exists()]
@@ -190,6 +194,12 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
             f"{cand_path} changed after the rerankers scored it; rerun every "
             f"eval_reranker@{STAGE1}-<name>"
         )
+    none_digest = _sha256([none_path])
+    if _read_json(cand_metrics).get("digests", {}).get("none") != none_digest:
+        raise ValueError(
+            f"{none_path} is not the file the candidates run wrote (digests.none in "
+            f"{cand_metrics} differs); rerun rerank_candidates@{STAGE1}"
+        )
 
     seed = settings.eval_seed
     none_rows = part5.read_rankings(none_path)
@@ -205,7 +215,7 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
             )
         table = select.compare(none_rows, part5.read_rankings(rows), seed)
         latency = metrics[rr].get("latency", {})
-        eligible, reasons = select.eligibility(table, latency)
+        eligible, reasons = select.eligibility(table, latency, metrics[rr].get("device"))
         results[rr] = {
             "model_digest": digest,
             "rows_digest": _sha256([rows]),
@@ -213,12 +223,21 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
             "device": metrics[rr].get("device"),
             "modes": table,
             "guardrails": part5.guardrails(table),
-            "latency": select.latency_check(latency),
+            "latency": select.latency_check(latency, metrics[rr].get("device")),
             "eligible": eligible,
             "reasons": reasons,
         }
     winner, reason = select.choose_winner(results)
     commit, commit_source = protocol_commit(settings)
+    selection_path = settings.metrics_dir / f"{SELECTION}.json"
+    if selection_path.exists():
+        previous = _read_json(selection_path).get("protocol_commit")
+        if previous != commit:
+            raise ValueError(
+                f"{selection_path} records protocol_commit {previous!r} but this run would "
+                f"write {commit!r} ({commit_source}): set PAPERPILOT_PROTOCOL_COMMIT={previous} "
+                "to keep the pre-registered protocol, or move the old selection away first"
+            )
     stats: dict[str, Any] = {
         "split": split,
         "stage1": STAGE1,
@@ -226,7 +245,7 @@ def run_select(settings: Settings, registrar: Registrar = register_reranker) -> 
         "protocol_commit": commit,
         "protocol_commit_source": commit_source,
         "candidates_digest": candidates_digest,
-        "none_digest": _sha256([none_path]),
+        "none_digest": none_digest,
         "rerankers": results,
         "winner": winner,
         "reason": reason,
@@ -326,8 +345,12 @@ def run_final(
     eval_fn = eval_fn or evaluate.run_eval
 
     split: Split = "test"
-    cand = candidates_fn(settings, split, STAGE1, final=True, reopen=reopen)
-    evals = {rr: eval_fn(settings, split, STAGE1, rr, final=True, reopen=reopen) for rr in GRID}
+    # `_opened_before`: the only way into the test split (evaluate refuses it otherwise).
+    cand = candidates_fn(settings, split, STAGE1, final=True, reopen=reopen, _opened_before=started)
+    evals = {
+        rr: eval_fn(settings, split, STAGE1, rr, final=True, reopen=reopen, _opened_before=started)
+        for rr in GRID
+    }
 
     stamp = datetime.now(UTC)
     now = stamp.isoformat(timespec="seconds")

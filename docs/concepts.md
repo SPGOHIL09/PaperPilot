@@ -13,11 +13,11 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 5 | [Chunking](#5-chunking) | Part 2 ✅ |
 | 6 | [Vector databases and nearest-neighbour search](#6-vector-databases-and-nearest-neighbour-search) | Part 2 ✅ |
 | 7 | [Keyword search (BM25) and hybrid search](#7-keyword-search-bm25-and-hybrid-search) | Part 2 ✅ |
-| 8 | [Reranking](#8-reranking) | Part 6 (deferred from Part 4) |
+| 8 | [Reranking](#8-reranking) (bi-encoder vs cross-encoder, the recall ceiling, pointwise BCE, matching negatives to inference, latency budget, early stopping on a dev slice, template and label artifacts) | Part 6 ✅ |
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 ✅ |
 | 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage, oracle ablation, tuning protocol, guardrails, bugs in the measurement code) | Part 3 ✅ (retrieval), Part 4 ✅ (answers) |
 | 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) (contrastive loss and temperature, hard and false negatives, GradCache, training-data leakage, query-format shortcuts, pre-registered ship rule) | Part 5 ✅ |
-| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases) | Parts 0, 1, 4 ✅, 5 ✅, 7–10 |
+| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases and pyfunc models) | Parts 0, 1, 4 ✅, 5 ✅, 6 ✅, 7–10 |
 
 ## How to use this guide
 
@@ -118,8 +118,9 @@ questions (qwen2.5:7b, dense, k=5) the retrieval hit rate is 0.47, and strict an
 gold chunks instead ("oracle context") raises strict correctness from 0.445 to 0.625 (gap +0.180
 [0.111, 0.246]; under the lenient `correct-v1` judge, 0.600 to 0.720, gap +0.120 [0.055, 0.183]: the
 judge moves the level, both agree on the direction). That is the evidence behind the sentence above.
-The pipeline as built has no reranker: the "Rerank" box in the diagram is deferred to Part 6, and the
-Part 4 default is dense search, k=5.
+Part 4's baseline has no reranker (dense search, k=5). The "Rerank" box in the diagram was built in
+Part 6 (section 8): reranking the dense top 50 with a fine-tuned cross-encoder raised held-out
+QASPER Recall@5 from 0.548 to 0.842, but the default stays "no reranker" until Part 8's gate.
 
 **Where it lives in the architecture** ([README](../README.md#architecture)): everything left of
 Qdrant is the offline phase; FastAPI → Qdrant → Rerank → LLM is the online phase.
@@ -338,8 +339,9 @@ lets you compare the three.
 human-written QASPER questions dense 0.514, hybrid 0.472, BM25 0.384; on LLM-written synthetic
 questions BM25 0.800, hybrid 0.762, dense 0.616. The order flips because synthetic questions
 share words with their passages. So "hybrid is the safe default" holds on single examples but has
-not (yet) beaten dense alone on the human benchmark: weighting the lists or reranking is the next
-thing to test.
+not (yet) beaten dense alone on the human benchmark: weighting the lists is still untested. Part 6
+tried the other idea, reranking (section 8), but only on the dense top 50; reranking the hybrid
+top 50 was not measured.
 
 #### Go deeper
 - **Read:** the [RRF paper](https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf) (Cormack et
@@ -367,12 +369,27 @@ thing to test.
 
 ## 8. Reranking
 
-*Not built yet: deferred to Part 6 (stretch). Part 4 considered an off-the-shelf reranker and
-decided against it for the baseline; the baseline pipeline is dense search, k=5, no rerank
-([04-rag-baseline.md](parts/04-rag-baseline.md)).*
+*Built in Part 6 ✅ (`src/paperpilot/reranking/`). Deep dive: [06-reranker.md](parts/06-reranker.md).
+Part 4's baseline has no reranker (dense search, k=5, [04-rag-baseline.md](parts/04-rag-baseline.md));
+the default stays `none` until Part 8.*
 
 Retrieval is a **recall** step: cast a wide net quickly (top 50). **Reranking** is a **precision**
 step: look carefully at those 50 and pick the best 5.
+
+*Measured in Part 6 ✅:* a cross-encoder fine-tuned on QASPER-train (`ft-minilm`, 22.7M parameters)
+reranking the `base` dense top 50 raises Recall@5 on the 1,284 held-out QASPER test questions from
+0.548 to 0.842 (+0.294 [0.262, 0.326]) at a p95 of 0.178 s per query; MRR@10 0.356 to 0.662. The
+off-the-shelf `ms-minilm` alone gives +0.189 on test; the larger `bge-rr-base` is slower than the
+1.0 s limit and gains less. The number needs the qualifiers of 8.7: the off-the-shelf model alone
+is 53% of the val gain and 64% of the test gain (two thirds only when it reads the raw question
+within the stage-1 paper), and of fine-tuning's extra +0.144 on val only about 40% is shown to be
+question-to-passage matching. End to end on 200 val questions strict correctness rose from 0.445
+to 0.613 (+0.168 [0.103, 0.231]) but the unsupported-answer guardrail failed on interval width, so
+"no harm" is not established. Subsections: 8.1 bi-encoder versus cross-encoder, 8.2 the recall
+ceiling, 8.3 the loss, 8.4 training negatives, 8.5 the latency budget, 8.6 early stopping on a dev
+slice, 8.7 template and label artifacts.
+
+### 8.1 Bi-encoder versus cross-encoder
 
 A reranker is a **cross-encoder**: it reads the question and a chunk *together*, in one pass, and
 outputs a relevance score. Seeing both at once lets it notice that "the rank used for GPT-3"
@@ -381,28 +398,271 @@ matches "we set r = 4 for GPT-3 175B" specifically.
 | | Bi-encoder (retriever) | Cross-encoder (reranker) |
 |---|---|---|
 | Input | question and chunk separately | question + chunk together |
+| Output | one vector each; the score is a cosine | one number (a logit) per pair |
 | Precompute chunks? | Yes, offline | No, must run per question-chunk pair |
 | Speed | Searches millions in ms | ~50 pairs per question is practical |
 | Accuracy | Good | Better |
 
-That's why real systems use both: cheap and wide first, expensive and precise second.
+How it works in PaperPilot: the input is `[CLS] query [SEP] title / heading / chunk text [SEP]`
+(`Chunk.embedding_text()`, the same text that is indexed), truncated at 512 tokens (0 of 52,650 val
+pairs were truncated for the MiniLM models, 17 for `bge-rr-base`), one transformer pass, and the raw
+logit is the score (`CrossEncoderReranker`, Identity activation, no sigmoid: only the order
+matters). `RerankingSearcher` takes the retriever's top 50, scores all 50 and orders by that score
+alone (ties by stage-1 rank, no fusion with the dense score).
 
-#### Go deeper
+The cost is the whole reason for two stages. MiniLM (22.7M parameters) scores 50 pairs in a p50 of
+0.168 s on MPS, about 3.4 ms per pair; over the 232,670-chunk index that would be about 13 minutes
+per query (an extrapolation, not a measurement). `bge-reranker-base` (278M parameters) takes 1.18 s
+for the same 50 pairs.
+
+#### Go deeper (8.1)
 - **Read:** sentence-transformers, [Retrieve & Re-Rank](https://www.sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html)
-  (this exact two-stage design, with code); Pinecone, [Rerankers](https://www.pinecone.io/learn/series/rag/rerankers/);
+  (this exact two-stage design, with code); Pinecone, [Rerankers and Two-Stage Retrieval](https://www.pinecone.io/learn/series/rag/rerankers/);
   [Passage Re-ranking with BERT](https://arxiv.org/abs/1901.04085) (Nogueira & Cho, 2019), the
-  paper that started it.
-- **Book:** *Hands-On LLMs*, ch. 8 (the reranking section).
-- **Try it:** add a reranker to your embeddings script:
-  ```python
-  from sentence_transformers import CrossEncoder
+  paper that started it; [Multi-Stage Document Ranking with BERT](https://arxiv.org/abs/1910.14424);
+  the [ms-marco-MiniLM-L6-v2](https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2) model card.
+- **Book:** *Hands-On LLMs*, ch. 8 (the reranking section); *AI Engineering*, ch. 6 (RAG: retrieval
+  optimization and reranking).
+- **Try it:** `uv run --extra ml python playground/part6_try_it.py pairs` scores five passages with
+  `ms-minilm` and with the bge-small bi-encoder and prints both orders. Does the order differ? Then
+  read the timing: the bi-encoder embeds the documents once, the cross-encoder must process every
+  pair for every new query. That cost difference is the whole reason for the two-stage design.
+  (Without the project: `CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2").predict([(query, d)
+  for d in docs])`.)
 
-  ce = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
-  print(ce.predict([(query, d) for d in docs]))
-  ```
-  Does the order differ from the bi-encoder's? Now time both for 1,000 docs (copy `docs` 250
-  times): the bi-encoder embeds the docs once, the cross-encoder must process every pair for every
-  new query. That cost difference is the whole reason for the two-stage design.
+### 8.2 Retrieve-then-rerank and the recall ceiling
+
+*Measured in Part 6 ✅ ([06-reranker.md](parts/06-reranker.md#stage-1-candidate-recall-the-ceiling)).*
+
+A reranker only reorders what stage 1 hands it, so **the recall of stage 1 is a hard ceiling**.
+PaperPilot's `base` dense candidates on QASPER val hit the gold chunk within the top 5 / 10 / 20 / 50 for
+0.514 / 0.719 / 0.859 / 0.952 of the questions. No reranker of the top 50 can exceed 0.952 Recall@5;
+42 of the 868 questions are unreachable. `ft-minilm` reaches 0.818, which is 0.860 on the 826
+reachable ones. The depth is a trade-off against latency (cost grows with the number of pairs) and
+distractors: depth 20 loses 0.047 on val and 0.035 on test, because half of `ft-minilm`'s
+recoveries started at stage-1 ranks 6 to 10, 30% at ranks 11 to 20 and 19% at ranks 21 to 50. Depth
+100 (more reach, more distractors, about twice the latency) was not tried.
+
+A second consequence is where the headroom is. About 90% of the top-10 chunks come from the gold
+paper, and of the 422 val misses 333 had a top 5 made entirely of the gold paper's chunks. So most
+of the job is ordering passages **within one paper**, not finding the paper, which is why the
+gain is large even though stage 1 is already good at finding papers.
+
+#### Go deeper (8.2)
+- **Read:** [BEIR](https://arxiv.org/abs/2104.08663) (re-ranking models do best zero-shot on
+  average, at a high computational cost); Anthropic,
+  [Contextual Retrieval](https://www.anthropic.com/news/contextual-retrieval) (contextual
+  embeddings + contextual BM25 + reranking cut the top-20 failure rate from 5.7% to 1.9%; the
+  reranking step alone took it from 2.9% to 1.9%).
+- **Book:** *AI Engineering*, ch. 6; *Introduction to Information Retrieval*, ch. 8 (evaluation:
+  recall and precision at k).
+- **Try it:** `uv run python playground/part6_try_it.py transitions` prints the candidate hit rate at
+  5, 10, 20 and 50 and `ft-minilm`'s hit rate on the reachable questions. Then change the question:
+  if you doubled the depth to 100, what would you need to measure before believing it helps? (The
+  gain from recall and the loss from distractors both need a number.)
+
+### 8.3 Pointwise binary cross-entropy versus contrastive and listwise losses
+
+*Built in Part 6 ✅ ([trainer.py](../src/paperpilot/reranking/trainer.py)). Contrast with 11.1.*
+
+Part 5's embedder used a **contrastive** loss: a softmax over the chunks in a batch, so the loss
+depends only on how far the positive's score is above each of the others' (adding the same
+constant to every score changes nothing). That is cheap for a bi-encoder, because each text is
+encoded once and reused as a negative for every other query. A cross-encoder cannot do that: every
+(query, passage) pair needs its own forward pass, so a batch of B queries against B passages would
+cost B² passes. A cross-encoder is therefore trained on **explicit pairs or lists**.
+
+Part 6 uses the simplest form, **pointwise binary cross-entropy (BCE)**: each (query, passage) pair is
+an independent yes/no with label `y` (1 for a gold chunk, 0 for a sampled negative), and with the
+sigmoid `s(z)` of the logit `z` the loss is `-[w y log s(z) + (1 - y) log(1 - s(z))]`. The training
+set has 15,728 pairs: 2,554 positive and 13,174 negative (1.36 gold chunks per query on average, 7
+negatives per query), so `pos_weight` `w` = 13,174 / 2,554 = 5.158 makes the positives weigh as
+much as the negatives (2,554 x 5.158 = 13,174). The effect on a model that knows nothing: it would
+best predict 0.162 (the share of positives) without the weight and 0.5 with it. The gradient on a
+logit is `s(z) - y` (times `w` for a positive), so a negative is pushed down in proportion to how
+high it scores in absolute terms.
+
+Alternatives: **pairwise** losses (RankNet: for a positive and a negative, `-log s(z_pos - z_neg)`)
+and **listwise** losses (a softmax over all candidates of a query, as in ListNet; the contrastive
+loss of Part 5 is the same idea). They look at the order inside one query, so adding 3 to every
+score of a query changes nothing, whereas BCE also trains the absolute scale of the scores. For a
+ranker the scale does not matter, so a listwise loss is a natural thing to try. Part 6 did **not**:
+BCE is the sentence-transformers default for labelled pairs, and neither the loss nor `pos_weight`
+was ablated, so the grid says nothing about whether another loss would do better (listed as future
+work).
+
+#### Go deeper (8.3)
+- **Read:** Hugging Face, [Training and Finetuning Reranker Models with Sentence Transformers](https://huggingface.co/blog/train-reranker)
+  (BCE with `pos_weight` and hard negatives, the setup used here); sentence-transformers
+  [cross-encoder losses](https://www.sbert.net/docs/package_reference/cross_encoder/losses.html)
+  (BCE next to the listwise losses); Burges,
+  [From RankNet to LambdaRank to LambdaMART](https://www.microsoft.com/en-us/research/publication/from-ranknet-to-lambdarank-to-lambdamart-an-overview/)
+  (pairwise and listwise ranking).
+- **Book:** *Introduction to Information Retrieval*, section 15.4 (machine learning for ranking).
+- **Try it:** `uv run python playground/part6_try_it.py bce`. Predict the best constant probability
+  with and without the weight before you run it. Then compare BCE and a softmax cross-entropy on a
+  clear win, a near-tie, and the clear win shifted by +3: which loss notices the shift, and why does
+  that matter (or not) for a ranker?
+
+### 8.4 Matching the training negatives to the inference candidates
+
+*Built in Part 6 ✅ ([data.py](../src/paperpilot/reranking/data.py)). Builds on 11.2.*
+
+A model learns to separate what it is shown. At inference the reranker sees the retriever's top 50:
+about half from the gold paper (48.6% on QASPER val) and the rest near misses from other papers.
+If it is trained on random chunks it learns topic matching, which the retriever already does, and
+never learns to order passages inside a paper. (That last point is the usual argument; Part 6 did
+not run a random-negatives ablation.) So Part 6 trains on negatives that come from the same place:
+for each QASPER-train query, the `base` model's top 50 over the training pool, filtered by Part 5's
+rules 1 to 4 (not a positive; not within one chunk of a positive; evidence coverage under 0.3; no
+verbatim short answer), then **7 sampled uniformly**, not the hardest 7. Result: 41% of the 13,174
+training negatives are from the query's own paper (papers have about 27 chunks), close to what the
+retriever hands over. Differences from Part 5: depth 50 (the inference depth) instead of 100, and
+the 0.95 x positive-score margin (rule 5) is **off**, because that rule would remove the closest
+candidates, which are exactly the ones the reranker must learn to rank (my reading of the
+protocol). The price is a higher false-negative risk, so the blind audit mattered: 0 clear false
+negatives and 3 borderline out of 40 (at most 7.5%, against a 15% bar; labelled by Claude, with
+passages truncated to about 650 characters). Rule 2 still excludes neighbours of a positive, which
+leaves a weakness: 53 of `ft-minilm`'s 158 val misses have a chunk adjacent to a gold chunk in the
+top 5 (an upper bound for chunk-boundary errors).
+
+The same principle applies to the dev slice and to the query: the example keeps the query as
+received, with its ` (paper: "<title>")` suffix, because that is what the reranker sees at search
+time.
+
+#### Go deeper (8.4)
+- **Read:** the 11.2 list ([RocketQA](https://arxiv.org/abs/2010.08191), [ANCE](https://arxiv.org/abs/2007.00808),
+  [NV-Retriever](https://arxiv.org/abs/2407.15831)); Hugging Face,
+  [Training and Finetuning Reranker Models with Sentence Transformers](https://huggingface.co/blog/train-reranker)
+  (hard-negative mining for rerankers).
+- **Book:** *Hands-On LLMs*, ch. 10 (hard negatives).
+- **Try it:** open `playground/reranker_audit_labelled.jsonl` (the 40 audited triples, with the
+  labeller's notes) and label ten yourself before reading the labels: does the passage answer the
+  question? Then load `data/train/reranker/examples.jsonl` and plot a histogram of
+  `negative_ranks` (the stage-1 ranks of the sampled negatives): are they spread over 1 to 50 or
+  clustered at the top, and what would training on only the top 10 do?
+
+### 8.5 A latency budget as a ship-rule condition
+
+*Built in Part 6 ✅ ([select.py](../src/paperpilot/reranking/select.py)). Extends 11.6.*
+
+An accurate reranker that makes the answer slow is not shippable, so Part 6 added a fifth condition
+to Part 5's ship rule: **p95 latency at most 1.0 s per query at N=50 candidates**, measured on this
+Mac (in code the rule is only satisfied by a measurement made on MPS; a run on another device fails
+it with a reason). The latency is the time inside `reranker.score` for one query's 50 pairs (it
+includes a tokenizer pass that counts truncated pairs), after one untimed warm-up query, with
+retrieval and chunk loading excluded. **p95** (the value 95% of queries stay
+under; nearest rank) is used instead of the mean because users notice the slow tail. Measured on
+val: `ms-minilm` 0.177 s, `ft-minilm` 0.200 s, `bge-rr-base` **1.380 s**, so `bge-rr-base` was
+ineligible. Honest reading: it also gained less (+0.105 against +0.304), so the rule did not
+change the winner; it documented why the 278M model was out. On test the p95s were 0.182, 0.178
+and 1.368 s. Not measured: CPU latency, concurrency, batching across queries. In the val answer
+run the p95 of the whole answer rose 1.2x (8.3 s to 10.0 s) and passed Part 4's 2.0x guardrail;
+the reranker's own 0.2 s is a small part of that and the remainder was not decomposed.
+
+The general idea: put **cost** into the ship rule before looking at results (a model can be better
+and still lose), and measure the tail, not the average. As with the other thresholds, the 1.0 s
+lives as a constant in code, so a config change cannot move the goalposts.
+
+#### Go deeper (8.5)
+- **Read:** Jeff Dean and Luiz Barroso, [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/)
+  (why p95/p99 matter more than the mean); sentence-transformers
+  [pretrained cross-encoders](https://www.sbert.net/docs/cross_encoder/pretrained_models.html) (the
+  speed/accuracy trade-off across models).
+- **Book:** *Designing Machine Learning Systems*, ch. 7 (deployment, latency); *AI Engineering*,
+  ch. 9 (inference optimization).
+- **Try it:** read `metrics/reranker/val/base/ft-minilm.json`: compare `p50`, `p95` and `max`. Then
+  open `metrics/reranker_selection.json` and set the latency limit to 2.0 s by hand: which
+  rerankers are eligible, and does the winner change? (Rerun `uv run --extra ml python
+  playground/part6_try_it.py pairs` to see the per-pair cost on your machine.)
+
+### 8.6 Early stopping on a train-side dev slice
+
+*Built in Part 6 ✅ ([trainer.py](../src/paperpilot/reranking/trainer.py)). Builds on 10.9.*
+
+**Early stopping** (or checkpoint selection) means evaluating during training and keeping the best
+checkpoint instead of the last one, so a model that starts to overfit is not shipped. The evaluation
+needs data the model did not train on, and it must not be the data that **selects** between models
+(val), or the selection is contaminated. Part 6 holds out a **dev slice**: about 10% of the QASPER-train
+papers (a hash threshold of 0.1 on the paper id, stable, no seed, so adding papers does not
+reshuffle it; 81 of 887 papers, 9.1%), 210 dev queries on 75 papers. Chunks of dev papers are never training negatives and the data
+stage raises if a training example touches a dev paper. Every quarter epoch (246 steps) the
+reranker is scored with nDCG@10 on each dev query's negatives (7 for 209 of the 210 queries, 4 for
+one) plus its positives, and
+`load_best_model_at_end` keeps the best step. It picks a checkpoint, never a configuration.
+
+What it showed: dev nDCG@10 went 0.843 (the off-the-shelf model at step 0) to 0.898; 94% of that was
+reached after epoch 1; the last four evaluations differ by 0.004; the kept step (1966) beats step
+1722 by 0.0001, a tie, and the learning rate decays linearly to zero at the last step so late
+checkpoints are nearly identical by construction. So here the mechanism did not matter (the two
+seed retrains kept steps 1476 and 1722, and all three runs landed within 0.006 of each other on val). Limits: the
+dev task is easy (8 documents per query, 62% of negatives from other papers; step 0 already scores 0.843, whereas on val's 50
+candidates the off-the-shelf `ms-minilm` scores 0.488 nDCG@10), and with 210 queries its standard error is about 0.015, so it cannot rule out that a
+third epoch helps val (at most about +0.01 expected). A flat dev curve says "no overfitting
+visible here", not "optimal".
+
+#### Go deeper (8.6)
+- **Read:** Transformers [Trainer](https://huggingface.co/docs/transformers/main_classes/trainer)
+  (`eval_strategy`, `load_best_model_at_end`, `metric_for_best_model`); Hugging Face,
+  [Training and Finetuning Reranker Models with Sentence Transformers](https://huggingface.co/blog/train-reranker)
+  (the `CrossEncoderRerankingEvaluator`).
+- **Book:** Goodfellow, Bengio and Courville, *Deep Learning*, section 7.8 (early stopping);
+  *Designing Machine Learning Systems*, ch. 6.
+- **Try it:** open `metrics/reranker/train-ft-minilm.json` and plot `dev_curve` and `loss_curve`
+  (nine and seven points). At which step would you have stopped? Then look at the two seed files
+  (`train-ft-minilm-seed14.json`, `-seed15.json`) and their `best_step`: does the choice of
+  checkpoint matter for the val result (`metrics/reranker/val/base/ft-minilm-seed14.json`)?
+
+### 8.7 Lessons: the query template and the label artifact
+
+*Found in Part 6 ✅ (post hoc, val; [06-reranker.md](parts/06-reranker.md#post-hoc-analysis-val-only)). Extends 11.5.*
+
+A fine-tuned reranker, like Part 5's embedder, learns the benchmark's habits as well as the task. Two
+of them showed up:
+
+1. **The query template.** Every QASPER query ends in ` (paper: "<title>")`. Within one paper every
+   chunk carries the same title, so the suffix tells chunks of that paper apart not at all, yet it
+   changes the question the model reads. Measured within the stage-1 top paper (CPU re-scored): the
+   suffix **hurts** the off-the-shelf `ms-minilm` (0.713 with the raw question, 0.664 with the full
+   query, -0.050 [-0.074, -0.026]) and slightly **helps** the fine-tuned `ft-minilm` (0.782 to 0.804,
+   +0.022 [0.001, 0.043]). The global "raw question" view (reranker reads the question without the
+   title over all 50 candidates) is a poor test: every reranker falls against its own full-query
+   score (`ft-minilm` -0.370 on val) and all three end up below no reranking, because without the
+   title the question does not say which paper it is about. That measures paper-finding, a floor like
+   Part 5's raw view, and is not evidence of format learning.
+2. **The abstract artifact.** QASPER marks evidence in the full text, which excludes the abstract, so
+   an Abstract chunk is gold for 0.21% of QASPER positives (4.3% on synthetic). There is a deeper
+   reason as well: QASPER's question writers saw only the title and abstract, so they asked about
+   things the abstract does not say. `ft-minilm` learned
+   not to rank abstracts first (6.6% of its top-5 slots against about 13% for the others), a habit
+   that earns points on QASPER and costs a little on synthetic questions. A section prior estimated
+   on QASPER-train alone, with no model, gets +0.018 to +0.083 on QASPER across four values of its one
+   parameter alpha (best +0.083 at alpha 0.5; picking the best alpha would be a val choice) and loses
+   0.02 to 0.06 on synthetic. So up to about a quarter of the size of `ft-minilm`'s gain is available
+   from "where QASPER answers usually are", a prior that does not transfer.
+
+Decomposition (val, post hoc, approximate): of the headline +0.304, about +0.007 is keeping only the
+stage-1 paper, **+0.192 an off-the-shelf cross-encoder reading the raw question**, +0.069
+fine-tuning, +0.036 the full templated query. Fine-tuning's +0.144 over the same model off the
+shelf splits roughly into 40% matching, 30% avoiding abstracts, 30% template coping, and on
+synthetic questions it adds +0.016, not significant. The lesson of 11.5 repeats: **take the headline
+apart before you quote it, and keep an off-the-shelf row of the same model so "fine-tuning helps"
+has something to be measured against.** The honest sentence is "+29 points of Recall@5 on held-out
+QASPER test; the off-the-shelf cross-encoder alone gives +19; on val, fine-tuning's extra +14 points
+is about 40% shown to be question-to-passage matching (about +0.06), the rest avoiding abstracts and
+coping with the query template". (The +19 and the val split are different measurements; do not add
+them.)
+
+#### Go deeper (8.7)
+- **Read:** [Shortcut Learning in Deep Neural Networks](https://arxiv.org/abs/2004.07780);
+  [QASPER](https://arxiv.org/abs/2105.03011) (how the evidence was annotated, which explains why the
+  abstract is almost never gold); the 11.5 list.
+- **Book:** *Designing Machine Learning Systems*, ch. 8 (distribution shift).
+- **Try it:** `uv run --extra ml python playground/part6_try_it.py suffix --n 100` ranks the chunks
+  of the stage-1 top paper with and without the title suffix for `ms-minilm` and `ft-minilm` (CPU, a
+  few minutes). Expect `ms-minilm` to prefer the raw question and `ft-minilm` the full query. Then
+  count how often each model puts an Abstract chunk first (the section is in `chunks.jsonl`):
+  does the fine-tuned model avoid it?
 
 ## 9. Generation: grounded answers with citations
 
@@ -1071,7 +1331,10 @@ is outside that set. A negative from a test paper is leakage too: the model woul
 chunks. Recorded result: 0 val/test papers, 0 non-train papers. QASPER-train papers are kept in a
 training-only mini corpus (24,377 chunks) and never enter the served index; one that was also in
 our corpus was excluded. Selection leakage is handled by the protocol (11.6): the monitor curves
-that read val queries never select anything.
+that read val queries never select anything. Part 6 reuses the same rules for the reranker's
+examples (`reranking.data.check_leakage`: 0 val/test papers, 0 non-train papers) and adds a
+**dev slice** for checkpoint selection (8.6), with a second check, `check_dev_separation`: no
+training example may touch a dev paper, whether as query, positive or negative.
 
 #### Go deeper
 - **Read:** the references in 10.5 (scikit-learn's pitfalls guide, Kapoor and Narayanan).
@@ -1103,6 +1366,11 @@ paper for 96% of val queries) and hands the model a format to exploit. Measured:
   (0.712).
 - The synthetic-only models lost on QASPER because they never saw the suffix, not because LLM
   questions are worse: on raw questions inside the paper all four configs gain (+0.037 to +0.059).
+
+*Found again in Part 6 ✅ (8.7):* the same title suffix hurts an off-the-shelf cross-encoder within the
+paper (-0.050) and slightly helps the fine-tuned one (+0.022), and the fine-tuned reranker also learned
+QASPER's habit of never marking the abstract. Of its +0.144 over the same model off the shelf, only
+about 40% is shown to be question-to-passage matching.
 
 The lesson is to **decompose a headline number** before quoting it. The honest sentence is "+15
 points on our QASPER eval on val (+16 on held-out test); on val about a third is better
@@ -1146,6 +1414,19 @@ the unsupported-answer guardrail failing on interval width (upper bound 0.069, p
 +0.005). That changes no decision only because `base` stays the default regardless (until Part 8);
 it does mean "no harm" is not established on test.
 
+*Reused in Part 6 ✅ ([select.py](../src/paperpilot/reranking/select.py)):* the same four conditions
+(the code has a test that checks they agree with Part 5's), the same winner and tie rules (cheapest
+first: `ms-minilm` < `ft-minilm` < `bge-rr-base`), plus a fifth condition, p95 latency at most 1.0 s
+at 50 candidates (8.5). Result: 2 of 3 eligible, winner `ft-minilm` (+0.304 [0.267, 0.342]); `bge-rr-base`
+failed on latency only. `reranker final` opened the test split once (+0.294 [0.262, 0.326]) and
+records any reopening; the val end-to-end check again failed the unsupported-answer guardrail on
+interval width, so it is reported as a no-harm check that did not establish no harm. Hardening
+that Part 6 added: `reranker final` is the only way into the test split (`reranker candidates` and
+`reranker eval` are val-only and exit with status 2 on `--split test`), it snapshots the opened
+outputs once, so a second run needs `--reopen`; `reranker select` takes the protocol commit from
+the commit that added the protocol doc (not the latest one that touched it) and refuses to
+overwrite a selection recorded with a different protocol commit.
+
 #### Go deeper
 - **Read:** the 10.3 and 10.9 lists; [Berg-Kirkpatrick et al.](https://aclanthology.org/D12-1091/)
   (significance testing in NLP); Anthropic, [A statistical approach to model evaluations](https://www.anthropic.com/research/statistical-approach-to-model-evals).
@@ -1165,9 +1446,9 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Reproducible environment | **uv** + `uv.lock` | 0 ✅ | Pins every dependency version |
 | Consistent config | **pydantic-settings** | 0 ✅ | One `Settings` class, overridable by `PAPERPILOT_*` env vars |
 | Code quality gate | **ruff, mypy, pytest, GitHub Actions** | 0 ✅ | Every push is linted, type-checked and tested |
-| Reproducible data | **DVC** | 1, 3, 4, 5 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API; Part 5 adds the training data, one model per config (`train_embedder@<name>`) and per-model indexes |
-| Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 ✅ | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests; Part 5 logs data builds, training runs with per-epoch curves and digests, selection and the test run) |
-| Model registry | **MLflow registry** | 5 ✅ (candidate alias), 8 | Versions models; marks which one is "production" (see 12.5) |
+| Reproducible data | **DVC** | 1, 3, 4, 5, 6 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API; Part 5 adds the training data, one model per config (`train_embedder@<name>`) and per-model indexes; Part 6 adds fetched rerankers (`fetch_reranker@<name>`), the reranker data and training stages, and a matrix of `eval_reranker@<stage1>-<reranker>` evaluation stages |
+| Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 ✅, 6 ✅ | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests; Part 5 logs data builds, training runs with per-epoch curves and digests, selection and the test run; Part 6 does the same in an experiment called `reranker`, including per-step dev and loss curves, latency and the report-only views) |
+| Model registry | **MLflow registry** | 5 ✅ (candidate alias), 6 ✅ (pyfunc), 8 | Versions models; marks which one is "production" (see 12.5) |
 | Evaluation gate | **CI + eval set** | 8 | A new model is promoted only if its metrics beat the current one |
 | Serving | **FastAPI + Docker Compose** | 7 | HTTP `/query` API, packaged with Qdrant so it runs anywhere |
 | Deployment | **Cloud** | 9 | Runs where others can use it |
@@ -1251,6 +1532,14 @@ differ. Related guards: `--sample N` is a prefix of the baseline's seeded draw, 
 refuses to compare runs judged with different judge versions (`--allow-judge-mismatch` overrides).
 `ask` never uses the DVC-tracked cache.
 
+*Extended in Part 6 ✅:* `--reranker` is part of the run, and the default run's `dvc.yaml` command
+pins `--reranker none`, so trying a reranker never overwrites the baseline; a reranked run gets its
+own directory (for example `val-baseline-rag-v1-k5-dense-retrieved-rr_ft-minilm`). Part 6 writes no
+Part 4 or Part 5 metrics or run outputs (its test files live under `metrics/reranker/` and
+`data/rerank/test/`), with one exception: reranked answer runs append to the shared LLM cache
+`data/rag/llm_cache`, a Part 4 DVC output. Keys differ (they include the chunk ids), so it is
+append-only and harmless to the baseline's entries, but it is still a write to a Part 4 output.
+
 #### Go deeper
 - **Read:** DVC, [`dvc metrics`](https://doc.dvc.org/command-reference/metrics) and
   [`dvc.yaml` files](https://doc.dvc.org/user-guide/project-structure/dvcyaml-files).
@@ -1280,6 +1569,20 @@ labels were made against (chunk ids are positions, 10.1). A named config is also
 each run). The pattern is general: **make the identity of an artifact part of the artifact**, and check
 it at load time.
 
+*Extended in Part 6 ✅:* every reranker, fetched or trained, lives in `models/reranker/<name>` and
+is identified by the sha256 of its `model.safetensors` (`local_digest`); hub rerankers are fetched
+at **pinned commit revisions** (`HUB_RERANKERS`), which closes the "unpinned hub weights" gap noted
+above for these models (the bge-small model used to mine negatives is still `@unpinned`). Every
+Part 6 metrics file records the digest it scored with, `reranker select` refuses scores made with
+weights that are not the ones on disk, records each digest, and `reranker final` refuses a model
+whose digest differs from the selected one. Each eval also records the candidates file's digest, so
+a reranker compared with another on different candidates is an error, not a silent mix, and
+`run_eval` also checks the split and `none.jsonl` digests against the candidates metrics. Limits of
+the guard: the digest covers `model.safetensors` only (not `config.json` or the tokenizer files);
+MPS training is not bit-exact, so a full retrain of `ft-minilm` produces a new digest and `reranker
+final` then refuses the old selection until `reranker select` is rerun; and the trained model is a
+cached DVC output that lives only on this machine until `dvc push` (a local DVC remote).
+
 #### Go deeper
 - **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
   (rules on versioning and on skew); Sculley et al.,
@@ -1291,8 +1594,9 @@ it at load time.
 
 ### 12.5 Model registry aliases
 
-*Built in Part 5 ✅ (`register_embedder` in [pipeline.py](../src/paperpilot/training/pipeline.py)). Used
-for real in Part 8.*
+*Built in Part 5 ✅ (`register_embedder` in [pipeline.py](../src/paperpilot/training/pipeline.py)) and
+Part 6 ✅ (`register_reranker` in [pipeline.py](../src/paperpilot/reranking/pipeline.py)). Used for real
+in Part 8.*
 
 An experiment tracker records runs; a **model registry** records which model *versions* exist and
 which one plays which role. An **alias** is a mutable, named pointer to one version
@@ -1307,9 +1611,24 @@ a second one, for example `production`). If sentence-transformers or the model d
 registration is skipped with a warning, not failed. The value of the alias: serving and CI refer to a
 *role*, and promotion or rollback is repointing the alias, with no code change.
 
+**A pyfunc model (Part 6).** The embedder is logged with MLflow's sentence-transformers flavour. That
+flavour does not support a `CrossEncoder`, so the reranker is logged as an **`mlflow.pyfunc`** model:
+a small class (`CrossEncoderPyfunc`) with `load_context` (loads the model directory that was saved
+as an artifact, Identity activation) and `predict` (a DataFrame with `query` and `text` columns in,
+one raw logit per row out). The logged model carries a **signature** (two string columns in, a
+double out) and explicit pip requirements (mlflow, sentence-transformers, torch, transformers, at
+the installed versions; inferring them would load the model in a subprocess), so a consumer can load
+`models:/paperpilot-reranker@candidate` without the repo. `ft-minilm` was registered as version 1
+with alias `candidate` and tags for the reranker name, model digest, candidates digest, val gain,
+p95 latency, protocol commit, config digest and examples digest. If a version with the same
+`model_digest` is already behind the alias, `select` skips the re-registration (so rerunning
+selection does not create duplicate versions; Part 5's `select` created two). As in Part 5, this
+lives in the local MLflow store, not in the committed metrics, and the serving default stays `none`.
+
 #### Go deeper
 - **Read:** MLflow, [Model Registry](https://mlflow.org/docs/latest/ml/model-registry/) (the "Model
-  Alias" section).
+  Alias" section); MLflow [pyfunc API](https://mlflow.org/docs/latest/api_reference/python_api/mlflow.pyfunc.html)
+  (`PythonModel`, `load_context`, `predict`, `log_model(artifacts=...)`).
 - **Book:** *Designing Machine Learning Systems*, ch. 10 (MLOps infrastructure).
 - **Try it:** with `uv run --with mlflow`, start a local sqlite-backed tracking store
   (`sqlite:///playground/mlflow.db`), register two dummy models as one name with

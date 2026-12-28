@@ -28,9 +28,12 @@
   (View (c) is stage1=`qtr-hn`: the same commands with `--stage1 qtr-hn`.)
   Views decide nothing: no selection or eligibility reads `report_only`.
 
-The test split needs `final=True` and is opened once: `run_candidates` refuses when any Part 6
-test output exists (`opened_test_outputs`), `run_eval` when its own outputs exist, unless `reopen`
-(the old files are kept as `<name>.<timestamp>.prev` and the metrics record `reopened`). Part 6
+The test split is entered only through `pipeline.run_final` (`paperpilot reranker final`), which
+checks the selection, the winner and the model digests first: it passes `final=True` and the
+private `_opened_before` (the Part 6 test outputs on disk when it started, `opened_test_outputs`);
+`run_candidates` and `run_eval` refuse the test split without it, and refuse when any of those
+outputs exist unless `reopen` (the old files are kept as `<name>.<timestamp>.prev` and the
+metrics record `reopened`). So a second reranker cannot be scored on an opened test split. Part 6
 test outputs live only under `metrics/reranker/` and `data/rerank/test/`.
 
 Pipeline commands use the reranker from `models/reranker/<name>` only (never the hub), and its
@@ -259,14 +262,21 @@ def paired_field(
 # ---------- test-split guard ----------
 
 
-def _guard_test(split: Split, final: bool, reopen: bool, started: Sequence[Path]) -> bool:
-    """Whether this run reopens the test split; raise if it may not run."""
+FINAL_ONLY = (
+    "the Part 6 test split is scored only by `paperpilot reranker final --candidate <winner>` "
+    "(it checks the selection, the winner and the model digests, and opens the split once)"
+)
+
+
+def _guard_test(split: Split, final: bool, reopen: bool, started: Sequence[Path] | None) -> bool:
+    """Whether this run reopens the test split; raise if it may not run. `started` is the
+    `_opened_before` that only `pipeline.run_final` passes (None: not called by it)."""
     if split not in SPLITS:
         raise ValueError(f"split must be one of {', '.join(SPLITS)}, got {split!r}")
     if split != "test":
         return False
-    if not final:
-        raise ValueError("the test split is held out for the final evaluation: pass final=True")
+    if not final or started is None:
+        raise ValueError(FINAL_ONLY)
     if started and not reopen:
         raise FileExistsError(
             f"the Part 6 test split was already opened: {', '.join(map(str, started[:3]))} "
@@ -302,11 +312,13 @@ def run_candidates(
     final: bool = False,
     reopen: bool = False,
     searcher: views.PaperSearcher | None = None,
+    _opened_before: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
     """Write the stage-1 candidates of `split`, the `none` rows, Part 5's bi-encoder views and
-    their metrics (see the module docstring). `searcher` defaults to `stage1`'s index."""
+    their metrics (see the module docstring). `searcher` defaults to `stage1`'s index.
+    `_opened_before` is private to `pipeline.run_final` (the test split needs it)."""
     name = retrievers.check_name(stage1)
-    reopened = _guard_test(split, final, reopen, opened_test_outputs(settings))
+    reopened = _guard_test(split, final, reopen, _opened_before)
     stage_settings = settings.model_copy(update={"retriever": name})
     queries = read_eval_split(settings, split)
     if not queries:
@@ -424,10 +436,15 @@ def run_eval(
     reopen: bool = False,
     scorer: Reranker | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    _opened_before: Sequence[Path] | None = None,
 ) -> dict[str, Any]:
     """Rerank the candidates of (`split`, `stage1`) with `reranker`, write its rows and
     metrics, log to MLflow (see the module docstring). `scorer` defaults to the cross-encoder
-    in `models/reranker/<reranker>` (never the hub); `clock` times the scoring (tests)."""
+    in `models/reranker/<reranker>` (never the hub); `clock` times the scoring (tests).
+    `_opened_before` is private to `pipeline.run_final` (the test split needs it).
+
+    Raises unless the candidates metrics' digests match the current chunks, split and `none`
+    rows. N (the rerank depth recorded for latency) is the candidates' recorded `candidates`."""
     rr = check_name(reranker)
     if rr in (NONE, CANDIDATES):
         raise ValueError(f"{rr!r} is not a reranker to evaluate (none is written by candidates)")
@@ -437,25 +454,35 @@ def run_eval(
         *(rows_path(settings, split, name, rr, view) for view in VIEW_SUFFIX),
         metrics_path(settings, split, name, rr),
     ]
-    reopened = _guard_test(split, final, reopen, [p for p in out_paths if p.exists()])
+    reopened = _guard_test(split, final, reopen, _opened_before)
     cand_path = candidates_path(settings, split, name)
     cand_metrics = metrics_path(settings, split, name, CANDIDATES)
-    inputs = [cand_path, cand_metrics, rows_path(settings, split, name, NONE)]
-    inputs.append(two_stage_path(settings, split, name))
+    none_path = rows_path(settings, split, name, NONE)
+    inputs = [cand_path, cand_metrics, none_path, two_stage_path(settings, split, name)]
     missing = [p for p in inputs if not p.exists()]
     if missing:
         raise FileNotFoundError(
             f"{missing[0]} is missing; run `paperpilot reranker candidates --split {split} "
-            f"--stage1 {name}`" + (" --final" if split == "test" else "")
+            f"--stage1 {name}`"
         )
     chunks_digest = _sha256([settings.chunks_path])
-    recorded = json.loads(cand_metrics.read_text()).get("digests", {}).get("chunks")
-    if recorded != chunks_digest:
+    cand_stats = json.loads(cand_metrics.read_text())
+    recorded = cand_stats.get("digests", {})
+    if recorded.get("chunks") != chunks_digest:
         raise ValueError(
             f"the candidates in {cand_path} were retrieved from another chunks.jsonl than "
             f"{settings.chunks_path} (digests.chunks in {cand_metrics} differs); rerun "
             "`paperpilot reranker candidates`"
         )
+    for key, path in (("split", split_path(settings, split)), ("none", none_path)):
+        if recorded.get(key) != _sha256([path]):
+            raise ValueError(
+                f"{path} is not the file the candidates were written with (digests.{key} in "
+                f"{cand_metrics} differs); rerun `paperpilot reranker candidates`"
+            )
+    n = cand_stats.get("candidates")
+    if not isinstance(n, int) or n < 1:
+        raise ValueError(f"{cand_metrics} records no candidates depth; rerun the candidates")
     queries = read_eval_split(settings, split)
     candidates = {r.query_id: r for r in _read_candidates(cand_path)}
     if set(candidates) != {q.query_id for q in queries}:
@@ -463,7 +490,7 @@ def run_eval(
             f"{cand_path} and {split_path(settings, split)} cover different queries; rerun "
             "`paperpilot reranker candidates`"
         )
-    none_rows = select.read_rankings(rows_path(settings, split, name, NONE))
+    none_rows = select.read_rankings(none_path)
     bi_two_stage = select.read_rankings(two_stage_path(settings, split, name))
     digest = local_digest(settings, rr)  # before loading: a missing model fails fast
     wanted = {cid for r in candidates.values() for cid in r.candidate_ids}
@@ -520,7 +547,7 @@ def run_eval(
             **_compare(rr_qasper, raw_rows, seed),
         },
         "depth_20": {
-            "base_is": f"reranker, depth {settings.rerank_candidates}",
+            "base_is": f"reranker, depth {n}",
             "candidate_is": f"reranker, depth {DEPTH_VIEW}",
             **_compare(rows, depth_rows, seed),
         },
@@ -552,13 +579,13 @@ def run_eval(
         "stage1": name,
         "reranker": rr,
         "queries": len(queries),
-        "candidates": settings.rerank_candidates,
+        "candidates": n,
         "max_length": settings.rerank_max_length,
         "batch_size": settings.rerank_batch_size,
         "device": resolve_device(settings.device),
         "comparison": _compare(none_rows, rows, seed),  # reranker - none, same candidates
         "note": "comparison: reranker - none (stage-1 order) on the same candidates, dense",
-        "latency": latency_stats(seconds) | {"candidates": settings.rerank_candidates},
+        "latency": latency_stats(seconds) | {"candidates": n},
         "latency_note": LATENCY_NOTE,
         "truncation": {
             "pairs": pairs,
@@ -583,7 +610,7 @@ def run_eval(
                 "split": split,
                 "stage1": name,
                 "reranker": rr,
-                "candidates": settings.rerank_candidates,
+                "candidates": n,
                 "max_length": settings.rerank_max_length,
                 "batch_size": settings.rerank_batch_size,
                 "device": stats["device"],

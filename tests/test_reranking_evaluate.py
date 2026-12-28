@@ -187,11 +187,19 @@ def candidates(settings: Settings, split: Any = "val", **kw: Any) -> dict[str, A
     return evaluate.run_candidates(settings, split, "base", searcher=FakeSearcher(), **kw)
 
 
-def rerank(settings: Settings, split: Any = "val", **kw: Any) -> dict[str, Any]:
-    fetched(settings)
+def rerank(
+    settings: Settings, split: Any = "val", name: str = "ms-minilm", **kw: Any
+) -> dict[str, Any]:
+    fetched(settings, name)
     return evaluate.run_eval(
-        settings, split, "base", "ms-minilm", scorer=FakeReranker(), clock=Clock(), **kw
+        settings, split, "base", name, scorer=FakeReranker(), clock=Clock(), **kw
     )
+
+
+def as_final(settings: Settings, **kw: Any) -> dict[str, Any]:
+    """The test-split arguments `pipeline.run_final` passes: final=True and what was opened
+    when it started (here: now)."""
+    return {"final": True, "_opened_before": evaluate.opened_test_outputs(settings), **kw}
 
 
 # ---------- pure helpers ----------
@@ -411,36 +419,64 @@ def test_run_eval_refuses_bad_inputs(settings: Settings, logged: list[dict[str, 
         with pytest.raises(ValueError, match="not a reranker"):
             evaluate.run_eval(settings, "val", "base", bad, scorer=FakeReranker())
     candidates(settings)
+    split_file = settings.eval_dir / "val.jsonl"
+    saved_split = split_file.read_text()
+    split_file.write_text(saved_split + "\n")  # the split changed after the candidates
+    with pytest.raises(ValueError, match=r"digests\.split"):
+        evaluate.run_eval(settings, "val", "base", "ms-minilm", scorer=FakeReranker())
+    split_file.write_text(saved_split)
+    none = evaluate.rows_path(settings, "val", "base", "none")
+    saved_none = none.read_text()
+    none.write_text(saved_none + "\n")  # none rows not the candidates run's
+    with pytest.raises(ValueError, match=r"digests\.none"):
+        evaluate.run_eval(settings, "val", "base", "ms-minilm", scorer=FakeReranker())
+    none.write_text(saved_none)
     write_lines(settings.chunks_path, list(CHUNKS.values())[:-1])  # re-chunked since
     with pytest.raises(ValueError, match=r"another chunks\.jsonl"):
         evaluate.run_eval(settings, "val", "base", "ms-minilm", scorer=FakeReranker())
 
 
+def test_run_eval_takes_the_depth_from_the_candidates(
+    settings: Settings, logged: list[dict[str, Any]]
+) -> None:
+    candidates(settings)
+    other = settings.model_copy(update={"rerank_candidates": 50})  # not what was retrieved
+    fetched(other)
+    stats = evaluate.run_eval(other, "val", "base", "ms-minilm", scorer=FakeReranker())
+    assert stats["candidates"] == stats["latency"]["candidates"] == N
+    assert stats["report_only"]["depth_20"]["base_is"] == f"reranker, depth {N}"
+
+
 # ---------- the test split ----------
 
 
-def test_test_split_needs_final_and_is_opened_once(
+def test_test_split_is_only_entered_through_run_final_and_opened_once(
     settings: Settings, logged: list[dict[str, Any]]
 ) -> None:
     part5_before = final_test_outputs(settings)
-    with pytest.raises(ValueError, match="final=True"):
-        candidates(settings, "test")
-    with pytest.raises(ValueError, match="final=True"):
-        rerank(settings, "test")
+    for kw in ({}, {"final": True}, {"_opened_before": []}):  # run_final passes both
+        with pytest.raises(ValueError, match="reranker final"):
+            candidates(settings, "test", **kw)
+        with pytest.raises(ValueError, match="reranker final"):
+            rerank(settings, "test", **kw)
     assert evaluate.opened_test_outputs(settings) == []
 
-    first = candidates(settings, "test", final=True)
+    started = as_final(settings)  # one run_final: the same snapshot for every step
+    first = candidates(settings, "test", **started)
     assert first["reopened"] is False
-    with pytest.raises(FileExistsError, match="already opened"):  # any test output counts
-        candidates(settings, "test", final=True)
-    stats = rerank(settings, "test", final=True)
+    stats = rerank(settings, "test", **started)
     assert stats["reopened"] is False
-    with pytest.raises(FileExistsError, match="already opened"):
-        rerank(settings, "test", final=True)
+    assert rerank(settings, "test", "bge-rr-base", **started)["reopened"] is False
 
-    again = candidates(settings, "test", final=True, reopen=True)
-    assert again["reopened"] is True and again["reopened_at"]
-    redo = rerank(settings, "test", final=True, reopen=True)
+    with pytest.raises(FileExistsError, match="already opened"):  # any test output counts
+        candidates(settings, "test", **as_final(settings))
+    with pytest.raises(FileExistsError, match="already opened"):
+        rerank(settings, "test", **as_final(settings))
+
+    again = as_final(settings, reopen=True)
+    redo_cand = candidates(settings, "test", **again)
+    assert redo_cand["reopened"] is True and redo_cand["reopened_at"]
+    redo = rerank(settings, "test", **again)
     assert redo["reopened"] is True
     out = evaluate.run_dir(settings, "test", "base")
     assert len(list(out.glob("candidates.jsonl.*.prev"))) == 1
@@ -463,11 +499,23 @@ def test_test_split_needs_final_and_is_opened_once(
     ]
 
 
+def test_a_second_reranker_on_an_opened_test_split_is_refused(
+    settings: Settings, logged: list[dict[str, Any]]
+) -> None:
+    started = as_final(settings)
+    candidates(settings, "test", **started)
+    rerank(settings, "test", **started)
+    with pytest.raises(FileExistsError, match="already opened"):
+        rerank(settings, "test", "bge-rr-base", **as_final(settings))
+    assert not evaluate.metrics_path(settings, "test", "base", "bge-rr-base").exists()
+
+
 def test_part5_final_glob_stays_empty_after_part6_writes(
     settings: Settings, logged: list[dict[str, Any]]
 ) -> None:
-    candidates(settings, "test", final=True)
-    rerank(settings, "test", final=True)
+    started = as_final(settings)
+    candidates(settings, "test", **started)
+    rerank(settings, "test", **started)
     rankings_path(settings, "test", "base").unlink()  # the Part 5 input, not a Part 6 output
     assert final_test_outputs(settings) == []
 
@@ -478,10 +526,12 @@ def test_part5_final_glob_stays_empty_after_part6_writes(
 @pytest.mark.parametrize(
     "args",
     [
-        ["reranker", "candidates", "--split", "test"],  # needs --final
+        ["reranker", "candidates", "--split", "test"],  # only `reranker final` opens test
+        ["reranker", "candidates", "--split", "test", "--final"],
         ["reranker", "candidates", "--split", "train"],
         ["reranker", "candidates", "--stage1", "Not Valid"],
         ["reranker", "eval", "--reranker", "ms-minilm", "--split", "test"],
+        ["reranker", "eval", "--reranker", "ms-minilm", "--split", "test", "--final"],
         ["reranker", "eval", "--reranker", "none"],
         ["reranker", "eval", "--reranker", "candidates"],
         ["reranker", "eval", "--reranker", "Not Valid"],
@@ -501,16 +551,24 @@ def test_cli_refusals_are_usage_errors(
     assert result.exit_code == 2 and not called
 
 
-def test_cli_missing_inputs_and_reopen_exit_1(
+def test_cli_test_split_points_to_reranker_final(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
+    for command in (["candidates"], ["eval", "--reranker", "ms-minilm"]):
+        result = CliRunner().invoke(app, ["reranker", *command, "--split", "test"])
+        assert result.exit_code == 2
+        assert "reranker final" in " ".join(result.output.replace("│", " ").split())
+    assert evaluate.opened_test_outputs(settings) == []
+
+
+def test_cli_missing_inputs_exit_1(
     settings: Settings, monkeypatch: pytest.MonkeyPatch, logged: list[dict[str, Any]]
 ) -> None:
     monkeypatch.setattr("paperpilot.cli.get_settings", lambda: settings)
     fetched(settings)
     result = CliRunner().invoke(app, ["reranker", "eval", "--reranker", "ms-minilm"])
     assert result.exit_code == 1  # no candidates yet
-    candidates(settings, "test", final=True)
-    result = CliRunner().invoke(app, ["reranker", "candidates", "--split", "test", "--final"])
-    assert result.exit_code == 1  # opened once already: needs --reopen
 
 
 def test_cli_eval_and_candidates_pass_their_options(
@@ -533,10 +591,10 @@ def test_cli_eval_and_candidates_pass_their_options(
     fetched(settings)
     result = CliRunner().invoke(app, ["reranker", "candidates"])
     assert result.exit_code == 0, result.output
-    assert seen["candidates"] == ("val", "base", {"final": False, "reopen": False})
+    assert seen["candidates"] == ("val", "base", {})
     result = CliRunner().invoke(app, ["reranker", "eval", "--reranker", "ms-minilm"])
     assert result.exit_code == 0, result.output
-    assert seen["eval"] == ("val", "base", "ms-minilm", {"final": False, "reopen": False})
+    assert seen["eval"] == ("val", "base", "ms-minilm", {})
     assert "QASPER dense recall@5 +0.3333" in result.stdout and "p95" in result.stdout
 
 

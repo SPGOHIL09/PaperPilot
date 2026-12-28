@@ -331,28 +331,38 @@ stages:
           cache: false
 
   # Part 6: stage-1 dense candidates on val (and the `none` rows and Part 5's bi-encoder views
-  # of that stage 1). `index` is the stage-1 dense index; data/index also holds the base BM25
-  # index every retriever loads. Stage names: rerank_candidates@base, rerank_candidates@qtr-hn.
+  # of that stage 1). `index` is the stage-1 dense index and `model` its query encoder (base is
+  # a hub model, recorded in metrics/index.json); data/index/bm25 is the base BM25 index every
+  # retriever loads. Stage names: rerank_candidates@base, rerank_candidates@qtr-hn.
   rerank_candidates:
     foreach:
       base:
-        index: metrics/index.json  # the base dense index is data/index (below)
+        index: data/index/qdrant
+        model: metrics/index.json
       qtr-hn:
         index: data/index_runs/qtr-hn
+        model: models/embedder/qtr-hn
     do:
       cmd: uv run --extra ml paperpilot reranker candidates --split val --stage1 ${key}
       deps:
         - data/eval/val.jsonl
         - data/eval/rankings/val-${key}.jsonl  # agreement check; stage 1 of the two-stage view
-        - data/index
+        - data/index/bm25
         - ${item.index}
+        - ${item.model}
         - data/processed/chunks.jsonl
         - metrics/eval_dataset.json
         - src/paperpilot/reranking/evaluate.py
         - src/paperpilot/reranking/schema.py
+        - src/paperpilot/reranking/names.py
+        - src/paperpilot/reranking/model.py
+        - src/paperpilot/reranking/search.py
         - src/paperpilot/training/views.py
+        - src/paperpilot/training/select.py
+        - src/paperpilot/training/data.py
         - src/paperpilot/evaluation/metrics.py
         - src/paperpilot/evaluation/pipeline.py
+        - src/paperpilot/evaluation/qasper.py
         - src/paperpilot/indexing/pipeline.py
         - src/paperpilot/indexing/search.py
         - src/paperpilot/indexing/store.py
@@ -392,6 +402,9 @@ stages:
       - src/paperpilot/reranking/search.py
       - src/paperpilot/reranking/schema.py
       - src/paperpilot/training/select.py
+      - src/paperpilot/training/views.py
+      - src/paperpilot/training/data.py
+      - src/paperpilot/indexing/retrievers.py
       - src/paperpilot/evaluation/metrics.py
       - src/paperpilot/evaluation/pipeline.py
       - src/paperpilot/evaluation/qasper.py  # strip_paper_suffix (raw-question view)
@@ -421,6 +434,9 @@ stages:
       - src/paperpilot/training/data.py
       - src/paperpilot/training/negatives.py
       - src/paperpilot/training/qasper_train.py
+      - src/paperpilot/training/pipeline.py
+      - src/paperpilot/indexing/embed.py
+      - src/paperpilot/indexing/retrievers.py
       - src/paperpilot/evaluation/align.py
       - src/paperpilot/evaluation/qasper.py
       - src/paperpilot/evaluation/splits.py
@@ -451,10 +467,11 @@ stages:
       - src/paperpilot/reranking/data.py  # read_examples, paths
       - src/paperpilot/reranking/names.py
       - src/paperpilot/reranking/schema.py
+      - src/paperpilot/training/pipeline.py  # library_versions
+      - src/paperpilot/training/trainer.py  # overfit_flag
       - src/paperpilot/config.py
     outs:
-      - models/reranker/${item.config}:
-          cache: false
+      - models/reranker/${item.config}
     metrics:
       - metrics/reranker/train-${item.config}.json:
           cache: false
@@ -468,6 +485,7 @@ stages:
     deps:
       - data/rerank/val/base/candidates.jsonl
       - data/rerank/val/base/none.jsonl
+      - metrics/reranker/val/base/candidates.json  # digests.none
       - data/rerank/val/base/ms-minilm.jsonl
       - data/rerank/val/base/ft-minilm.jsonl
       - data/rerank/val/base/bge-rr-base.jsonl
@@ -483,8 +501,10 @@ stages:
       - src/paperpilot/reranking/pyfunc.py
       - src/paperpilot/reranking/configs.py
       - src/paperpilot/reranking/names.py
+      - src/paperpilot/reranking/evaluate.py
       - src/paperpilot/training/select.py
       - src/paperpilot/evaluation/metrics.py
+      - src/paperpilot/evaluation/pipeline.py
     metrics:
       - metrics/reranker_selection.json:
           cache: false

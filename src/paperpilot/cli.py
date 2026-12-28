@@ -1040,27 +1040,32 @@ def reranker_train(
     typer.echo(f"Saved to {stats['model_dir']} (model digest {stats['model_digest'][:12]})")
 
 
-@reranker_app.command("candidates")
-def reranker_candidates(
-    split: Annotated[str, typer.Option(help="val or test.")] = "val",
-    stage1: Stage1Option = "base",
-    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
-    reopen: ReopenOption = False,
-) -> None:
-    """Stage-1 dense top candidates per query -> data/rerank/<split>/<stage1>/candidates.jsonl."""
+RerankSplitOption = Annotated[
+    str, typer.Option(help="val (the test split is scored only by `paperpilot reranker final`).")
+]
+
+
+def _check_rerank_split(split: str) -> None:
+    """Only val: the Part 6 test split is entered only through `reranker final`."""
     from paperpilot.reranking import evaluate
 
-    _check_split(split, evaluate.SPLITS)
-    _check_final(split, final)
+    if split == "test":
+        raise typer.BadParameter(evaluate.FINAL_ONLY, param_hint="--split")
+    _check_split(split, ("val",))
+
+
+@reranker_app.command("candidates")
+def reranker_candidates(
+    split: RerankSplitOption = "val",
+    stage1: Stage1Option = "base",
+) -> None:
+    """Stage-1 dense top candidates per query -> data/rerank/val/<stage1>/candidates.jsonl."""
+    from paperpilot.reranking import evaluate
+
+    _check_rerank_split(split)
     name = _check_stage1(stage1)
     try:
-        stats = evaluate.run_candidates(
-            get_settings(),
-            split,  # type: ignore[arg-type]
-            name,
-            final=final,
-            reopen=reopen,
-        )
+        stats = evaluate.run_candidates(get_settings(), "val", name)
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
@@ -1079,18 +1084,15 @@ def reranker_eval(
     reranker: Annotated[
         str, typer.Option(help="Reranker in models/reranker/<name> (fetched or trained).")
     ],
-    split: Annotated[str, typer.Option(help="val or test.")] = "val",
+    split: RerankSplitOption = "val",
     stage1: Stage1Option = "base",
-    final: Annotated[bool, typer.Option("--final", help=FINAL_HELP)] = False,
-    reopen: ReopenOption = False,
 ) -> None:
-    """Rerank the candidates -> data/rerank/<split>/<stage1>/<reranker>.jsonl and
-    metrics/reranker/<split>/<stage1>/<reranker>.json."""
+    """Rerank the candidates -> data/rerank/val/<stage1>/<reranker>.jsonl and
+    metrics/reranker/val/<stage1>/<reranker>.json."""
     from paperpilot.reranking import evaluate
     from paperpilot.reranking.names import NONE, check_name
 
-    _check_split(split, evaluate.SPLITS)
-    _check_final(split, final)
+    _check_rerank_split(split)
     name = _check_stage1(stage1)
     try:
         rr = check_name(reranker)
@@ -1101,14 +1103,7 @@ def reranker_eval(
             "name a reranker; 'none' is written by `reranker candidates`", param_hint="--reranker"
         )
     try:
-        stats = evaluate.run_eval(
-            get_settings(),
-            split,  # type: ignore[arg-type]
-            name,
-            rr,
-            final=final,
-            reopen=reopen,
-        )
+        stats = evaluate.run_eval(get_settings(), "val", name, rr)
     except (FileNotFoundError, FileExistsError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
