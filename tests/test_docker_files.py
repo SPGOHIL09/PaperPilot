@@ -1,0 +1,86 @@
+"""Static checks of the container files (Part 7): no Docker needed."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILE = ROOT / "docker" / "api.Dockerfile"
+COMPOSE = ROOT / "compose.yaml"
+DOCKERIGNORE = ROOT / ".dockerignore"
+
+
+def _instructions(text: str) -> list[str]:
+    """Dockerfile instructions, with line continuations joined and comments dropped."""
+    joined = re.sub(r"\\\n", " ", text)
+    lines = (line.strip() for line in joined.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+@pytest.fixture(scope="module")
+def compose() -> dict[str, Any]:
+    yaml = pytest.importorskip("yaml")
+    data: dict[str, Any] = yaml.safe_load(COMPOSE.read_text())
+    return data
+
+
+def test_dockerfile_runs_as_non_root_with_healthcheck() -> None:
+    lines = _instructions(DOCKERFILE.read_text())
+    users = [line.split()[1] for line in lines if line.startswith("USER ")]
+    assert users and users[-1] == "app"
+    assert any(line.startswith("HEALTHCHECK ") and "/health" in line for line in lines)
+    assert "curl" not in " ".join(line for line in lines if line.startswith("HEALTHCHECK"))
+    assert lines[-1].startswith("CMD ") and "serve" in lines[-1] and "api" in lines[-1]
+    assert "--uid 10001" in DOCKERFILE.read_text()
+
+
+def test_dockerfile_copies_no_data_models_or_secrets() -> None:
+    copies = [line for line in _instructions(DOCKERFILE.read_text()) if line.startswith("COPY ")]
+    assert copies
+    for line in copies:
+        sources = [s for s in line.split()[1:-1] if not s.startswith("--")]
+        for src in sources:
+            name = src.rstrip("/").removeprefix("./")
+            assert name not in {".", "", "data", "models", "mlruns", "mlflow.db", "build"}, line
+            assert not name.startswith((".env", "data/", "models/")), line
+
+
+def test_dockerfile_uses_cpu_torch_and_bundle_paths() -> None:
+    text = DOCKERFILE.read_text()
+    assert "download.pytorch.org/whl/cpu" in text
+    assert "--locked" in text
+    for env in ("PAPERPILOT_MODELS_DIR=/bundle/models", "PAPERPILOT_DATA_DIR=/bundle/data"):
+        assert env in text
+    assert "HF_HUB_OFFLINE=1" in text
+    assert not re.search(r"(API_KEY|SECRET|TOKEN)\w*=\S", text)
+
+
+def test_dockerignore_excludes_private_and_heavy_paths() -> None:
+    entries = {line.strip().strip("/") for line in DOCKERIGNORE.read_text().splitlines()}
+    for path in ("data", "models", "mlruns", ".env", "build", "playground"):
+        assert path in entries, path
+
+
+def test_compose_services_are_local_and_locked_down(compose: dict[str, Any]) -> None:
+    services = compose["services"]
+    assert {"qdrant", "api", "ollama"} <= services.keys()
+    assert services["ollama"]["profiles"] == ["ollama"]
+    assert re.fullmatch(r"qdrant/qdrant:v\d+\.\d+\.\d+", services["qdrant"]["image"])
+    for name in ("qdrant", "api"):
+        for port in services[name].get("ports", []):
+            assert str(port).startswith("127.0.0.1:"), (name, port)
+        assert "healthcheck" in services[name]
+
+    api = services["api"]
+    assert api["depends_on"]["qdrant"]["condition"] == "service_healthy"
+    assert api["read_only"] is True
+    assert api["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in api["security_opt"]
+    assert any(v.endswith(":/bundle:ro") for v in api["volumes"])
+    assert "/ready" in " ".join(api["healthcheck"]["test"])
+    env = api["environment"]
+    assert env["PAPERPILOT_QDRANT_LOCATION"] == "http://qdrant:6333"
+    for secret in ("PAPERPILOT_SERVE_API_KEY", "PAPERPILOT_LLM_API_KEY"):
+        assert env[secret] is None  # passed through from the host, never a default

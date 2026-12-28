@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>PaperPilot</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>PaperPilot</h1>
+    <p class="tagline">Questions answered from AI research papers, with cited passages.</p>
+  </header>
+
+  <main>
+    <form id="ask-form" class="panel" novalidate>
+      <label for="question">Your question</label>
+      <textarea id="question" name="question" rows="3" maxlength="1000" required
+                placeholder="e.g. How does LoRA reduce the number of trainable parameters?"></textarea>
+      <p class="note" id="honesty-note">
+        Answers come from arXiv cs.CL / cs.LG / cs.AI papers and can be wrong:
+        check the cited passages before relying on an answer.
+      </p>
+
+      <fieldset class="options">
+        <legend>Options</legend>
+        <div class="opt">
+          <input type="checkbox" id="rerank" checked>
+          <label for="rerank">Rerank</label>
+        </div>
+        <div class="opt">
+          <label for="k">Passages (k)</label>
+          <input type="number" id="k" min="1" max="50" value="5" inputmode="numeric">
+        </div>
+        <div class="opt">
+          <label for="mode">Search mode</label>
+          <select id="mode"></select>
+        </div>
+      </fieldset>
+
+      <fieldset class="options">
+        <legend>Ask about one paper (optional)</legend>
+        <label for="paper-search">Find a paper by title, author or arXiv id</label>
+        <input type="search" id="paper-search" autocomplete="off" maxlength="200"
+               aria-controls="paper-results" aria-describedby="paper-scope">
+        <ul id="paper-results" class="paper-results" aria-label="Matching papers"></ul>
+        <p id="paper-scope" class="note">Searching all papers.</p>
+        <button type="button" id="paper-clear" hidden>Search all papers</button>
+      </fieldset>
+
+      <details class="options">
+        <summary>API key</summary>
+        <label for="api-key">X-API-Key (kept in this page's memory only, never stored)</label>
+        <input type="password" id="api-key" autocomplete="off">
+      </details>
+
+      <div class="actions">
+        <button type="submit" id="submit">Ask</button>
+        <button type="button" id="stop" disabled>Stop</button>
+      </div>
+    </form>
+
+    <section class="panel" aria-labelledby="answer-heading">
+      <h2 id="answer-heading">Answer</h2>
+      <p id="status" class="status" role="status"></p>
+      <div id="error" class="error" role="alert" hidden></div>
+      <div id="abstained" class="abstained" hidden>
+        The model abstained: the retrieved passages did not contain an answer.
+      </div>
+      <div id="answer" class="answer" aria-live="polite" aria-busy="false"></div>
+      <p id="invalid" class="note" hidden></p>
+      <p id="timing" class="timing"></p>
+      <div id="feedback" class="feedback" hidden>
+        <span id="feedback-label">Was this answer helpful?</span>
+        <button type="button" id="thumb-up" aria-describedby="feedback-label">Yes</button>
+        <button type="button" id="thumb-down" aria-describedby="feedback-label">No</button>
+        <span id="feedback-status" role="status"></span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="passages-heading">
+      <h2 id="passages-heading">Passages</h2>
+      <ol id="passages" class="passages"></ol>
+    </section>
+
+    <section class="panel">
+      <details id="models-panel">
+        <summary>Models</summary>
+        <div id="models"></div>
+      </details>
+    </section>
+  </main>
+
+  <script src="sse.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

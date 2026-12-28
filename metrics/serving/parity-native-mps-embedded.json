@@ -1,0 +1,100 @@
+{
+  "profile": "native-mps-embedded",
+  "split": "val",
+  "protocol_commit": "6e709c190bbf0534630753719b888a6a4e4271a8",
+  "protocol": "docs/parts/07-serving.md",
+  "note": "val queries also used for model selection: a parity check, not a held-out claim",
+  "checks": {
+    "P1": {
+      "check": "P1",
+      "rule": {
+        "match": "same top-10 order",
+        "min_rate": 0.99,
+        "recall@5_tolerance": 0.0,
+        "gate_queries": "qasper"
+      },
+      "status": "pass",
+      "reasons": [],
+      "note": "",
+      "groups": {
+        "qasper": {
+          "queries": 868,
+          "matches": 868,
+          "match_rate": 1.0,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.5138,
+            "reference": 0.5138,
+            "diff": 0.0
+          }
+        },
+        "synthetic": {
+          "queries": 185,
+          "matches": 185,
+          "match_rate": 1.0,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.6162,
+            "reference": 0.6162,
+            "diff": 0.0
+          }
+        },
+        "all": {
+          "queries": 1053,
+          "matches": 1053,
+          "match_rate": 1.0,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.5318,
+            "reference": 0.5318,
+            "diff": 0.0
+          }
+        }
+      },
+      "mismatches": 0,
+      "mismatch_ids": [],
+      "reference": "data/eval/rankings/val-base.jsonl",
+      "error_codes": {},
+      "measured_at": "2026-12-28T02:53:00+00:00",
+      "served": {
+        "device": "mps",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "embedded",
+        "reranker": null,
+        "reranker_label": null,
+        "reranker_candidates": null,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "unknown",
+        "startup_s": {
+          "retriever": 15.578,
+          "selfcheck": 1.021,
+          "llm": 0.009,
+          "catalog": 0.423,
+          "warmup": 0.577
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": null,
+          "reranker": null,
+          "ollama": null
+        }
+      },
+      "digests": {
+        "reference": "63f72693625ebe590dabe97b3659796b375988ba1ec26f357c2bc403ccbcd7dd",
+        "split": "c9f65881ee315f324481ddc218ab006ffcdf71a98d9448ed0e32bd3f3af12b0e"
+      }
+    }
+  },
+  "thresholds": [
+    {
+      "id": "P1",
+      "status": "pass",
+      "reasons": [],
+      "note": ""
+    }
+  ]
+}
