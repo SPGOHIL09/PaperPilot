@@ -1381,7 +1381,7 @@
     },
     "/v1/papers": {
       "get": {
-        "description": "The paper catalog, filtered by id, title or author (case-insensitive).",
+        "description": "The paper catalog, filtered by id, title or author (case-insensitive). Needs\n`X-API-Key` when the API has a key (the catalog is private data).",
         "operationId": "papers_v1_papers_get",
         "parameters": [
           {
@@ -1425,6 +1425,16 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -1446,6 +1456,11 @@
             "description": "Service Unavailable"
           }
         },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
         "summary": "Papers",
         "tags": [
           "info"

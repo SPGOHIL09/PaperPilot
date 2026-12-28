@@ -94,3 +94,39 @@ def test_submitted_before() -> None:
     assert (date.today() - default).days >= 28  # at least a month back, for ar5iv's lag
     pinned = Settings(_env_file=None, arxiv_submitted_before=date(2025, 6, 1))
     assert pinned.submitted_before() == date(2025, 6, 1)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "qdrant_api_key",
+        "llm_api_base",
+        "llm_api_key",
+        "judge_api_key",
+        "llm_mock_response",
+        "serve_api_key",
+        "serve_bundle_url",
+        "serve_expected_embedder_digest",
+        "serve_expected_reranker_digest",
+    ],
+)
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_empty_env_is_unset(monkeypatch: pytest.MonkeyPatch, field: str, empty: str) -> None:
+    monkeypatch.setenv(f"PAPERPILOT_{field.upper()}", empty)
+    assert getattr(Settings(_env_file=None), field) is None
+    assert getattr(Settings(_env_file=None, **{field: empty}), field) is None
+
+
+def test_empty_log_dir_keeps_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_LOG_DIR", "")
+    assert Settings(_env_file=None).serve_log_dir == Path("data/serving")
+    monkeypatch.setenv("PAPERPILOT_SERVE_LOG_DIR", "/logs")
+    assert Settings(_env_file=None).serve_log_dir == Path("/logs")
+
+
+def test_set_values_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "k")
+    monkeypatch.setenv("PAPERPILOT_LLM_API_BASE", "http://host:11434")
+    s = Settings(_env_file=None)
+    assert s.serve_api_key is not None and s.serve_api_key.get_secret_value() == "k"
+    assert s.llm_api_base == "http://host:11434"

@@ -7,9 +7,17 @@ server-sent events over POST with `fastapi.sse.EventSourceResponse` (keep-alive 
 dependency, before the stream opens, so an unknown paper or mode still gets a 404 / 422 status;
 later failures arrive as an `error` event.
 
-Every response carries `X-Request-ID` (the client's, if well formed, else a new one) and every
-error body is an `ErrorResponse` with a stable code. With `serve_api_key` set, the query and
-feedback endpoints need `X-API-Key`; `/health`, `/ready` and `/v1/models` stay open.
+The stream is an async generator that pulls each event from the service's sync generator in
+the threadpool and, however it ends (finished, failed, or the client went away), closes that
+generator in the threadpool: that frees the generation slot, closes the LLM stream and writes
+the request log line. A request-scoped dependency closes the stream when the request ends, so
+the cleanup never waits for garbage collection.
+
+Every response carries `X-Request-ID` (the client's, if it matches `[A-Za-z0-9_-]{8,64}`, else
+a new one) and every error body is an `ErrorResponse` with a stable code. With `serve_api_key`
+set, `/v1/papers`, the query and the feedback endpoints need `X-API-Key`; `/health`, `/ready`
+and `/v1/models` stay open. Log records of the serving and uvicorn loggers are redacted
+(configured secrets, URL credentials, token-like strings).
 """
 
 import hmac
@@ -18,23 +26,26 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
+import anyio
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 from fastapi.sse import EventSourceResponse, ServerSentEvent
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from paperpilot.config import Settings, get_settings
 from paperpilot.serving.errors import Internal, NotReady, ServingError, Unauthorized
+from paperpilot.serving.redact import install_log_redaction, secrets_of
 from paperpilot.serving.requestlog import RequestLog
 from paperpilot.serving.schemas import (
     AskRequest,
@@ -49,7 +60,13 @@ from paperpilot.serving.schemas import (
     SearchRequest,
     SearchResponse,
 )
-from paperpilot.serving.service import AnswerEvent, ErrorEvent, ServingService, error_body
+from paperpilot.serving.service import (
+    AnswerEvent,
+    AskEvent,
+    ErrorEvent,
+    ServingService,
+    error_body,
+)
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +74,7 @@ API_VERSION = "1.0.0"  # the HTTP contract (tests/fixtures/openapi_v1.json), not
 UI_DIR = Path(__file__).parent / "ui"
 REQUEST_ID_HEADER = "X-Request-ID"
 API_KEY_HEADER = "X-API-Key"
-_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 LOGGED_ENDPOINTS = frozenset({"/v1/search", "/v1/ask", "/v1/ask/stream"})
 
 
@@ -139,18 +156,26 @@ def validated_ask(req: AskRequest, request: Request, service: ServiceDep) -> Ask
 
 # ---------- SSE ----------
 
+_END = object()
 
-def sse_events(
+
+async def sse_events(
     service: ServingService, req: AskRequest, rid: str, requestlog: RequestLog
-) -> Iterator[ServerSentEvent]:
-    """The service's ask events as SSE events. On exit (end, or the client went away) the
-    service stream is closed, which frees its generation slot, and the request is logged."""
+) -> AsyncGenerator[ServerSentEvent, None]:
+    """The service's ask events as SSE events, each pulled from the sync generator in the
+    threadpool. On exit (end, error, cancellation, `aclose()`) the sync generator is closed in
+    the threadpool (shielded from cancellation): its generation slot is freed and its LLM stream
+    closed; then the request is logged (status 499 if the stream did not finish)."""
     events = service.ask_events(req, rid)
     status, code = 200, None
     response: AskResponse | None = None
     finished = False
     try:
-        for event in events:
+        while True:
+            item = await run_in_threadpool(next, events, _END)
+            if item is _END:
+                break
+            event = cast(AskEvent, item)
             if isinstance(event, ErrorEvent):
                 status, code = event.status, event.error.code
             elif isinstance(event, AnswerEvent):
@@ -158,9 +183,8 @@ def sse_events(
             yield ServerSentEvent(event=event.EVENT, data=event)
         finished = True
     finally:
-        close = getattr(events, "close", None)
-        if close is not None:
-            close()
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(events.close)
         if not finished:
             log.info("client_disconnected request_id=%s", rid)
             status, code = 499, code or "client_disconnected"
@@ -173,6 +197,30 @@ def sse_events(
             error_code=code,
             info=service.info,
         )
+
+
+class StreamGuard:
+    """Holds a request's SSE stream so the request's teardown can close it (see `stream_guard`)."""
+
+    def __init__(self) -> None:
+        self.stream: AsyncGenerator[ServerSentEvent, None] | None = None
+
+
+async def stream_guard() -> AsyncIterator[StreamGuard]:
+    """Request-scoped: when the request ends, `aclose()` the stream it started. FastAPI may stop
+    iterating an endpoint generator without closing it (the client went away while an event
+    was being sent); closing it here runs `sse_events`' cleanup now, not at garbage collection.
+    A stream that already ended is not affected."""
+    guard = StreamGuard()
+    try:
+        yield guard
+    finally:
+        if guard.stream is not None:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await guard.stream.aclose()
+                except RuntimeError:  # pragma: no cover - still running: it closes itself
+                    log.warning("the SSE stream was still running at request teardown")
 
 
 # ---------- errors ----------
@@ -255,6 +303,7 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
     app.state.settings = settings
     app.state.service = service
     app.state.requestlog = RequestLog.from_settings(settings)
+    install_log_redaction(secrets_of(settings))
 
     if settings.serve_cors_origins:
         app.add_middleware(
@@ -293,13 +342,14 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
         """The retriever, reranker and LLM in use, with digests and labels."""
         return svc.models()
 
-    @app.get("/v1/papers", tags=["info"], responses=_errors(422, 503))
+    @app.get("/v1/papers", tags=["info"], dependencies=keyed, responses=_errors(401, 422, 503))
     def papers(
         svc: ServiceDep,
         q: Annotated[str | None, Query(max_length=200)] = None,
         limit: Annotated[int, Query(ge=1, le=10000)] = 50,
     ) -> PapersResponse:
-        """The paper catalog, filtered by id, title or author (case-insensitive)."""
+        """The paper catalog, filtered by id, title or author (case-insensitive). Needs
+        `X-API-Key` when the API has a key (the catalog is private data)."""
         return svc.papers(q, limit)
 
     @app.post(
@@ -347,15 +397,18 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
         response_class=EventSourceResponse,
         responses=_errors(401, 404, 422, 500, 503, stream=True),
     )
-    def ask_stream(
+    async def ask_stream(
         req: Annotated[AskRequest, Depends(validated_ask)],
         request: Request,
         svc: ServiceDep,
         requestlog: RequestLogDep,
-    ) -> Iterator[ServerSentEvent]:
+        guard: Annotated[StreamGuard, Depends(stream_guard)],
+    ) -> AsyncIterator[ServerSentEvent]:
         """`/v1/ask` as server-sent events: `meta`, `passages`, `token`*, then `answer`, or an
         `error` event (with status and code) if generation fails after the stream opened."""
-        yield from sse_events(svc, req, request_id(request), requestlog)
+        guard.stream = stream = sse_events(svc, req, request_id(request), requestlog)
+        async for event in stream:
+            yield event
 
     @app.post(
         "/v1/feedback",

@@ -109,3 +109,9 @@ def test_sse_parser_with_node() -> None:
         ["message", "line1\nline2"],
         ["answer", "tail"],
     ]
+
+
+def test_papers_request_sends_the_key() -> None:
+    source = (UI_DIR / "app.js").read_text()
+    call = source[source.index("fetch(`v1/papers") :][:200]
+    assert "headers: headers(" in call  # X-API-Key from memory, when set

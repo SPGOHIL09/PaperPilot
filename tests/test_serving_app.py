@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
@@ -197,7 +198,7 @@ def test_ask_busy(settings: Settings) -> None:
 
 class _BrokenRetriever:
     def search(self, query: str, k: int = 5, mode: str = "dense") -> list[Any]:
-        raise RuntimeError("db password=hunter2 leaked")
+        raise RuntimeError("db password=hunter2 and key sk-secret-llm leaked")
 
     def get_chunks(self, chunk_ids: list[str]) -> dict[str, Any]:
         return {}
@@ -208,13 +209,19 @@ def test_unexpected_error_is_a_generic_500(
 ) -> None:
     c = client(settings, retriever=_BrokenRetriever())
     with caplog.at_level(logging.ERROR, logger="paperpilot.serving.app"):
-        r = c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "req-500"})
+        r = c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "request-500"})
     assert r.status_code == 500
-    assert r.headers["x-request-id"] == "req-500"
+    assert r.headers["x-request-id"] == "request-500"
     err = error_of(r)
-    assert err == {"code": "internal_error", "message": "internal error", "request_id": "req-500"}
-    assert "hunter2" not in r.text
-    assert "hunter2" in caplog.text  # the traceback is only in the log
+    assert err == {
+        "code": "internal_error",
+        "message": "internal error",
+        "request_id": "request-500",
+    }
+    assert "hunter2" not in r.text and "sk-secret-llm" not in r.text
+    # the traceback is only in the log, and redacted there too
+    assert "RuntimeError: db password=*** and key *** leaked" in caplog.text
+    assert "hunter2" not in caplog.text and "sk-secret-llm" not in caplog.text
     assert request_logs(settings)[-1]["status"] == 500
 
 
@@ -259,17 +266,120 @@ def test_stream_client_disconnect_closes_the_service_stream(
 ) -> None:
     service = make_service(settings)  # one generation slot
     requestlog = RequestLog.from_settings(settings)
-    gen = sse_events(service, AskRequest(query=QUERY), "rid-gone", requestlog)
-    names = [next(gen).event for _ in range(3)]  # meta, passages, first token (slot taken)
-    assert names == ["meta", "passages", "token"]
-    assert not service._answer_slots.acquire(blocking=False)
-    with caplog.at_level(logging.INFO, logger="paperpilot.serving.app"):
-        gen.close()  # what the server does when the client goes away
+
+    async def run() -> list[str]:
+        gen = sse_events(service, AskRequest(query=QUERY), "rid-gone-1", requestlog)
+        names = [(await gen.__anext__()).event for _ in range(3)]  # meta, passages, a token
+        assert not service._answer_slots.acquire(blocking=False)  # the slot is taken
+        with caplog.at_level(logging.INFO, logger="paperpilot.serving.app"):
+            await gen.aclose()  # what the request teardown does when the client goes away
+        return [n for n in names if n is not None]
+
+    assert anyio.run(run) == ["meta", "passages", "token"]
     assert "client_disconnected" in caplog.text
     assert service._answer_slots.acquire(blocking=False)  # the slot was released
     log = request_logs(settings)[-1]
     assert (log["request_id"], log["status"], log["error"]) == (
-        "rid-gone",
+        "rid-gone-1",
+        499,
+        "client_disconnected",
+    )
+
+
+def test_stream_guard_closes_a_suspended_stream(settings: Settings) -> None:
+    """The request teardown closes a stream left suspended at a `yield` (FastAPI stopped
+    iterating it while an event was being sent): the slot is freed right away."""
+    service = make_service(settings)
+    requestlog = RequestLog.from_settings(settings)
+
+    async def run() -> None:
+        guard_cm = app_module.stream_guard()
+        guard = await guard_cm.__anext__()
+        guard.stream = sse_events(service, AskRequest(query=QUERY), "rid-guarded", requestlog)
+        for _ in range(3):
+            await guard.stream.__anext__()
+        assert not service._answer_slots.acquire(blocking=False)
+        with pytest.raises(StopAsyncIteration):
+            await guard_cm.__anext__()  # the dependency's teardown
+
+    anyio.run(run)
+    assert service._answer_slots.acquire(blocking=False)
+    assert request_logs(settings)[-1]["status"] == 499
+
+
+class _ClosableStreamLLM(FakeStreamLLM):
+    """Signals when generation started (the slot is held), waits for `gate` before the first
+    piece, and records whether its stream was closed."""
+
+    def __init__(self, gate: threading.Event) -> None:
+        super().__init__(pieces=["LoRA ", "freezes ", "weights [1]."], gate=gate)
+        self.started = threading.Event()
+        self.closed = threading.Event()
+
+    def stream(self, req: Any) -> Any:
+        self.started.set()
+        try:
+            yield from super().stream(req)
+        except GeneratorExit:
+            self.closed.set()
+            raise
+
+
+def test_stream_http_disconnect_releases_the_slot(settings: Settings) -> None:
+    """A raw ASGI request whose client disconnects mid-generation: when the app returns, the
+    slot is free, the LLM stream was closed and the 499 log line was written (no GC needed)."""
+    gate = threading.Event()
+    llm = _ClosableStreamLLM(gate)
+    service = make_service(settings, streaming_llm=llm)
+    app = create_app(settings, service)
+    body = json.dumps({"query": QUERY}).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.0"},  # starlette listens for disconnect
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/ask/stream",
+        "raw_path": b"/v1/ask/stream",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [
+            (b"host", b"test"),
+            (b"content-type", b"application/json"),
+            (b"x-request-id", b"rid-disconnect"),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("test", 80),
+    }
+    sent: list[dict[str, Any]] = []
+    calls = 0
+
+    async def receive() -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"type": "http.request", "body": body, "more_body": False}
+        while not llm.started.is_set():  # generation started: the slot is held
+            await anyio.sleep(0.01)
+        assert not service._answer_slots.acquire(blocking=False)
+        threading.Timer(0.05, gate.set).start()  # let the blocked LLM call return
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    async def run() -> None:
+        with anyio.fail_after(10):
+            await app(scope, receive, send)
+
+    anyio.run(run)
+    assert sent[0]["type"] == "http.response.start" and sent[0]["status"] == 200
+    assert not any(m.get("more_body") is False for m in sent)  # the stream never finished
+    assert service._answer_slots.acquire(blocking=False)  # released
+    assert llm.closed.is_set()  # the LLM stream was closed
+    log = request_logs(settings)[-1]
+    assert (log["request_id"], log["status"], log["error"]) == (
+        "rid-disconnect",
         499,
         "client_disconnected",
     )
@@ -290,17 +400,23 @@ def test_stream_busy_is_an_error_event(settings: Settings) -> None:
 
 def test_request_id_echoed_or_generated(settings: Settings) -> None:
     c = client(settings)
-    r = c.get("/health", headers={"X-Request-ID": "abc-123"})
-    assert r.headers["x-request-id"] == "abc-123"
-    r = c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "abc-123"})
-    assert r.json()["request_id"] == "abc-123"
+    r = c.get("/health", headers={"X-Request-ID": "abc-12345"})
+    assert r.headers["x-request-id"] == "abc-12345"
+    r = c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "abc-12345"})
+    assert r.json()["request_id"] == "abc-12345"
     generated = c.get("/health").headers["x-request-id"]
     assert len(generated) == 32
-    bad = c.get("/health", headers={"X-Request-ID": "bad id\twith spaces"})
-    assert bad.headers["x-request-id"] != "bad id\twith spaces"
-    r = c.post("/v1/ask", json={"query": "q", "paper_id": "nope"}, headers={"X-Request-ID": "e1"})
-    assert r.headers["x-request-id"] == "e1"
-    assert error_of(r)["request_id"] == "e1"
+    for bad_id in ["bad id\twith spaces", "short", "x" * 65, "dots.and:colons", "a/b/c/d/e/f"]:
+        bad = c.get("/health", headers={"X-Request-ID": bad_id})
+        assert bad.headers["x-request-id"] != bad_id
+        assert len(bad.headers["x-request-id"]) == 32  # generated instead
+    ok = "A" * 8 + "_-" + "9" * 54  # 64 characters
+    assert c.get("/health", headers={"X-Request-ID": ok}).headers["x-request-id"] == ok
+    r = c.post(
+        "/v1/ask", json={"query": "q", "paper_id": "nope"}, headers={"X-Request-ID": "error-0001"}
+    )
+    assert r.headers["x-request-id"] == "error-0001"
+    assert error_of(r)["request_id"] == "error-0001"
 
 
 # ---------- API key ----------
@@ -322,6 +438,10 @@ def test_api_key_required_when_set(tmp_path: Path) -> None:
         assert c.post(path, json=payload, headers={"X-API-Key": KEY}).status_code in (200, 202)
     # 401 comes before body validation
     assert c.post("/v1/search", json={"query": ""}).status_code == 401
+    # the catalog is private data too
+    assert error_of(c.get("/v1/papers"))["code"] == "unauthorized"
+    assert c.get("/v1/papers", headers={"X-API-Key": "wrong"}).status_code == 401
+    assert c.get("/v1/papers", headers={"X-API-Key": KEY}).json()["total"] == 4
     for path in ["/health", "/ready", "/v1/models"]:
         assert c.get(path).status_code == 200, path
 
@@ -362,9 +482,9 @@ def test_cors_only_when_configured(tmp_path: Path) -> None:
 
 def test_feedback(settings: Settings) -> None:
     payload = {"request_id": "answer-1", "rating": "down", "comment": "wrong paper"}
-    r = client(settings).post("/v1/feedback", json=payload, headers={"X-Request-ID": "fb-1"})
+    r = client(settings).post("/v1/feedback", json=payload, headers={"X-Request-ID": "feedback-1"})
     assert r.status_code == 202
-    assert r.json() == {"request_id": "fb-1", "stored": True}
+    assert r.json() == {"request_id": "feedback-1", "stored": True}
     assert settings.serve_log_dir is not None
     lines = (settings.serve_log_dir / FEEDBACK_FILE).read_text().splitlines()
     record = json.loads(lines[-1])
@@ -391,14 +511,18 @@ def test_feedback_without_queries_or_log_dir(settings: Settings, tmp_path: Path)
 
 def test_request_log_records(settings: Settings) -> None:
     c = client(settings)
-    c.post("/v1/ask", json={"query": QUERY, "k": 3}, headers={"X-Request-ID": "r1"})
-    c.post("/v1/search", json={"query": QUERY, "paper_id": "nope"}, headers={"X-Request-ID": "r2"})
-    c.post("/v1/search", json={"query": ""}, headers={"X-Request-ID": "r3"})
+    c.post("/v1/ask", json={"query": QUERY, "k": 3}, headers={"X-Request-ID": "request-1"})
+    c.post(
+        "/v1/search",
+        json={"query": QUERY, "paper_id": "nope"},
+        headers={"X-Request-ID": "request-2"},
+    )
+    c.post("/v1/search", json={"query": ""}, headers={"X-Request-ID": "request-3"})
     c.get("/v1/papers")  # not logged
     ask, missing, invalid = request_logs(settings)
     assert ask["schema"] == SCHEMA
     assert (ask["request_id"], ask["endpoint"], ask["status"], ask["error"]) == (
-        "r1",
+        "request-1",
         "/v1/ask",
         200,
         None,
@@ -424,7 +548,7 @@ def test_request_log_records(settings: Settings) -> None:
     assert (invalid["status"], invalid["error"], invalid["request_id"]) == (
         422,
         "validation_error",
-        "r3",
+        "request-3",
     )
 
 
@@ -605,3 +729,40 @@ def test_serve_cli_rejects_bad_options() -> None:
     assert runner.invoke(serve_app, ["bundle", "--help"]).exit_code == 0
     assert runner.invoke(serve_app, ["fetch", "--help"]).exit_code == 0
     assert runner.invoke(serve_app, ["smoke", "--help"]).exit_code == 0
+
+
+# ---------- log redaction ----------
+
+
+def test_log_redaction_installed_once_per_logger(tmp_path: Path) -> None:
+    from paperpilot.serving.redact import REDACTED_LOGGERS, RedactingFilter
+
+    keyed = make_settings(tmp_path, serve_log_dir=None)
+    create_app(keyed, make_service(keyed))
+    create_app(keyed, make_service(keyed))  # a second app replaces the filter
+    for name in REDACTED_LOGGERS:
+        filters = [f for f in logging.getLogger(name).filters if isinstance(f, RedactingFilter)]
+        assert len(filters) == 1, name
+        assert "sk-secret-serve" in filters[0].secrets
+
+
+def test_log_records_are_redacted(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    keyed = make_settings(tmp_path, serve_log_dir=None, serve_api_key="plain-serve-key-1")
+    create_app(keyed, make_service(keyed))
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("paperpilot.serving.llm").warning(
+            "LLM failed (%s) at %s", "key plain-serve-key-1", "http://u:pw@host:11434"
+        )
+        logging.getLogger("paperpilot.serving.service").info("password=%s", "hunter2")
+        # uvicorn's access formatter unpacks the five arguments: they must stay a tuple
+        logging.getLogger("uvicorn.access").info(
+            '%s - "%s %s HTTP/%s" %d', "1.2.3.4:5", "GET", "/x?api_key=abc123", "1.1", 200
+        )
+    text = caplog.text
+    for secret in ("plain-serve-key-1", "pw@", "hunter2", "abc123"):
+        assert secret not in text, secret
+    assert "LLM failed (key ***) at http://***@host:11434" in text
+    assert "password=***" in text
+    assert '"GET /x?' in text and ' HTTP/1.1" 200' in text  # still formatted
+    access = next(r for r in caplog.records if r.name == "uvicorn.access")
+    assert isinstance(access.args, tuple) and access.args[-1] == 200

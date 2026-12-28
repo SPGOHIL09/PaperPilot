@@ -12,7 +12,7 @@ from typing import Any
 from paperpilot.serving.app import openapi_json
 
 SNAPSHOT = Path(__file__).parent / "fixtures" / "openapi_v1.json"
-KEYED = {"/v1/search", "/v1/ask", "/v1/ask/stream", "/v1/feedback"}
+KEYED = {"/v1/papers", "/v1/search", "/v1/ask", "/v1/ask/stream", "/v1/feedback"}
 
 
 def _schema() -> dict[str, Any]:
@@ -47,7 +47,8 @@ def test_every_endpoint_is_documented() -> None:
 def test_errors_use_error_response() -> None:
     paths = _schema()["paths"]
     for path in KEYED:
-        responses = paths[path]["post"]["responses"]
+        (op,) = paths[path].values()
+        responses = op["responses"]
         assert "401" in responses, path
         for status, spec in responses.items():
             if status.startswith(("4", "5")):

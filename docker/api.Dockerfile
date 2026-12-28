@@ -57,6 +57,7 @@ COPY --from=builder /opt/venv /opt/venv
 
 # Settings fields (paperpilot.config.Settings, prefix PAPERPILOT_) point into the bundle.
 ENV PATH=/opt/venv/bin:$PATH \
+    GIT_COMMIT=${GIT_COMMIT} \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PAPERPILOT_SERVE_HOST=0.0.0.0 \

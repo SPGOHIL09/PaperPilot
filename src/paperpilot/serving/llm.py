@@ -2,7 +2,9 @@
 
 `StreamingLiteLLM.stream` yields the answer text as the LLM writes it. It retries only before
 the first token (once text has reached the user, a retry would repeat it), limits requests per
-minute across threads, and maps provider errors to `serving.errors` (HTTP status + code).
+minute across threads (one `RateLimiter` shared with `RateLimitedLLM`, the `/v1/ask` client),
+closes the provider stream when the consumer stops early, and maps provider errors to
+`serving.errors` (HTTP status + code).
 Provider error text reaches API clients, so `map_error` redacts secrets and truncates it.
 """
 
@@ -14,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from paperpilot.config import Settings
-from paperpilot.evaluation.llm import LLMRequest
+from paperpilot.evaluation.llm import LLMClient, LLMRequest
 from paperpilot.serving.errors import (
     ContextTooLong,
     LLMBadReply,
@@ -118,6 +120,7 @@ class StreamingLiteLLM:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         secrets: Iterable[str] = (),
+        limiter: RateLimiter | None = None,
     ) -> None:
         self.api_key = api_key
         self.secrets = tuple(secrets) + ((api_key,) if api_key else ())
@@ -125,16 +128,20 @@ class StreamingLiteLLM:
         self.base_delay = base_delay
         self.max_delay = max_delay
         self._sleep = sleep
-        self.limiter = RateLimiter(rpm, clock=clock, sleep=sleep)
+        # `limiter` is shared with the non-streaming client, so `rpm` holds for both together.
+        self.limiter = limiter or RateLimiter(rpm, clock=clock, sleep=sleep)
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "StreamingLiteLLM":
+    def from_settings(
+        cls, settings: Settings, limiter: RateLimiter | None = None
+    ) -> "StreamingLiteLLM":
         api_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
         return cls(
             api_key=api_key,
             retries=settings.serve_llm_retries,
             rpm=settings.serve_llm_rpm,
             secrets=secrets_of(settings),
+            limiter=limiter,
         )
 
     def stream(self, req: LLMRequest) -> Iterator[str]:
@@ -154,11 +161,15 @@ class StreamingLiteLLM:
             started = False
             self.limiter.acquire()
             try:
-                for chunk in litellm.completion(**kwargs):
-                    piece = _delta(chunk)
-                    if piece:
-                        started = True
-                        yield piece
+                response = litellm.completion(**kwargs)
+                try:
+                    for chunk in response:
+                        piece = _delta(chunk, self.secrets)
+                        if piece:
+                            started = True
+                            yield piece
+                finally:  # also on GeneratorExit (the client went away): stop the provider
+                    _close(response)
                 return
             except Exception as exc:
                 err = map_error(exc, self.secrets)
@@ -170,10 +181,34 @@ class StreamingLiteLLM:
                 self._sleep(delay)
 
 
-def _delta(chunk: Any) -> str:
+def _close(response: Any) -> None:
+    """Close a provider stream (litellm's `CustomStreamWrapper.close`); never raises."""
+    close = getattr(response, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            log.debug("closing the LLM stream failed", exc_info=True)
+
+
+def _delta(chunk: Any, secrets: Iterable[str] = ()) -> str:
     """The text of one streamed chunk (empty for role-only or final chunks)."""
     try:
         content = chunk.choices[0].delta.content
     except (AttributeError, IndexError, TypeError) as exc:
-        raise LLMBadReply(f"unexpected stream chunk: {chunk!r}") from exc
+        message = redact(f"unexpected stream chunk: {chunk!r}", secrets, limit=MAX_MESSAGE)
+        raise LLMBadReply(message) from exc
     return str(content) if content else ""
+
+
+class RateLimitedLLM:
+    """A non-streaming client (`LiteLLMClient` built with `rpm=0`) behind a shared
+    `RateLimiter`: one slot per request, from the same budget as `StreamingLiteLLM`."""
+
+    def __init__(self, inner: LLMClient, limiter: RateLimiter) -> None:
+        self.inner = inner
+        self.limiter = limiter
+
+    def complete(self, req: LLMRequest) -> str:
+        self.limiter.acquire()
+        return self.inner.complete(req)

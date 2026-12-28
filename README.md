@@ -16,7 +16,7 @@ flowchart LR
     C --> E[Synthetic Q&A + QASPER]
     E --> F[Fine-tune embedder]
     F -->|MLflow registry| D
-    U[User] --> G[FastAPI /query]
+    U[User] --> G[FastAPI /v1/ask]
     G --> D
     D --> H[Rerank]
     H --> I[LLM answer + citations]
@@ -36,7 +36,7 @@ flowchart LR
 | 4 | [Baseline RAG pipeline](docs/parts/04-rag-baseline.md): dense top-5 + qwen2.5:7b with `[n]` citations; answer quality vs oracle context (strict correctness 0.445 vs 0.625 with `correct-v2`, gap +0.180 [0.111, 0.246]; 0.600 vs 0.720 with the lenient `correct-v1`; retrieval is the lever), judge audit (`correct-v1` failed the pre-set 24/30 bar, `correct-v2` passed narrowly; audit labels are 29/30 by Claude, faithfulness judge not audited), faithfulness-judge bug found in review and fixed, null prompt-tuning result under a pre-registered protocol; runs logged to MLflow | ✅ |
 | 5 | [Fine-tune the embedding model](docs/parts/05-finetune-embedder.md): four bge-small variants (synthetic vs QASPER-train questions, in-batch vs mined hard negatives) chosen by a pre-registered rule; winner `qtr-hn` lifts dense Recall@5 on 1,284 held-out QASPER test questions from 0.548 to 0.712 (+0.164 [0.139, 0.189]), only about a third of the val gain is shown to be better question-to-passage matching (the model also partly learned the `(paper: title)` query format; the rest is not shown to be anything else); end-to-end strict correctness +0.033 [-0.021, 0.087], not significant; `base` stays the default retriever until Part 8 | ✅ |
 | 6 | [Cross-encoder reranker](docs/parts/06-reranker.md): reranks the `base` dense top 50; three candidates (off-the-shelf `ms-minilm` and `bge-rr-base`, and `ft-minilm`, `ms-minilm` fine-tuned on 1,882 QASPER-train questions) chosen by a pre-registered rule with a new p95 latency limit (`bge-rr-base` failed it at 1.38 s); winner `ft-minilm` lifts Recall@5 on 1,284 held-out QASPER test questions from 0.548 to 0.842 (+0.294 [0.262, 0.326]) at p95 0.178 s per query, but the off-the-shelf cross-encoder alone gives +0.189 on test (64% of the gain) and on val only about 40% of fine-tuning's extra is shown to be question-to-passage matching (the rest is the query template and QASPER's label habits); val end-to-end strict correctness +0.168 [0.103, 0.231] with the unsupported-answer guardrail failing on interval width; registered as a candidate, `none` stays the default reranker until Part 8 | ✅ |
-| 7 | Serving: FastAPI, Docker Compose, UI | ⬜ |
+| 7 | [Serving](docs/parts/07-serving.md): a versioned FastAPI `/v1` API (search, cited answers, SSE streaming, feedback) with typed errors, 429 backpressure and startup guards, a static UI with clickable citations, a CPU-only non-root container next to Qdrant under Compose (1.58 GB arm64, 1.68 GB amd64 emulated; the CI amd64 size is pending), and a verified private bundle (a clean-clone run on the same Mac reached a streamed, cited answer). Parity with the offline val rankings: P1 868/868 same top-10 order, P3 (`ft-minilm`) 99.88% same top-5 set; **P2 failed first** (Qdrant server with default HNSW: 96.43% against 98%) and passed after a disclosed post-hoc fix (`m=32`, `ef_construct=512`). Search p95 16.0 ms (server); **time to first token p95 5.95 s against a 2.5 s limit (missed)** and the CPU container's search p95 158 ms against 100 ms (missed); defaults stay `base` / `none` until Part 8 | ✅ |
 | 8 | CI/CD with evaluation gate & model promotion | ⬜ |
 | 9 | Cloud deployment | ⬜ |
 | 10 | Monitoring, drift detection, retraining loop | ⬜ |
@@ -89,6 +89,23 @@ make check              # lint + typecheck + tests
 uv run dvc repro        # rebuild the pipeline: ingest -> chunk -> index (Part 6's stages were run by hand and recorded with `dvc commit`; only the `@qtr-hn` view-(c) stages have no lock entry, so a repro of them runs view (c). Retraining `ft-minilm` gives a new weights digest, and `reranker final` then refuses the old selection until `reranker select` is rerun)
 uv run dvc metrics show # corpus, chunk and index statistics
 uv run paperpilot search "How are the LoRA matrices initialized?"
+```
+
+Serve it (Part 7; needs the index, `ollama pull qwen2.5:7b`, and, for the reranker,
+`models/reranker/ft-minilm`; details in the [Part 7 write-up](docs/parts/07-serving.md)):
+
+```bash
+uv run paperpilot serve check            # load the service, run the startup guards (no HTTP)
+uv run paperpilot serve api              # http://127.0.0.1:8000 : the UI at /, Swagger at /docs
+uv run paperpilot serve smoke            # health, ready, models, search, a streamed cited answer
+PAPERPILOT_RERANKER=ft-minilm uv run paperpilot serve api    # a candidate: labelled `candidate` in every response
+
+# In containers (OrbStack or Docker): bundle -> Compose -> vectors -> smoke. No vectors travel in the bundle.
+uv run paperpilot serve bundle --reranker ft-minilm --archive   # build the private bundle (arXiv text: keep it private)
+uv run paperpilot serve fetch <bundle path or URL>              # verify every sha256, install in build/serving
+docker compose up -d                                            # Qdrant + the CPU API (host Ollama via host.docker.internal)
+uv run paperpilot serve push-index --to http://127.0.0.1:6333   # copy the vectors into the Qdrant server, once
+uv run paperpilot serve smoke
 ```
 
 ## Tech stack

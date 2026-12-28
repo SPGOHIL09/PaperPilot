@@ -14,15 +14,17 @@ fails with `Busy` (429) instead of waiting in an unbounded queue.
 Resources the loader opened (the Qdrant client) are released by `close()`, through the
 `closers` the loader registers; `close()` is idempotent.
 
-Answers are cached only in process (`LRUAnswerCache`, keyed by `rag.pipeline.answer_key`);
-serving never writes `data/rag/llm_cache`.
+Paper-scoped questions are retrieved **and** answered with the suffixed question
+(`retrieval_query`), as Part 4 generated them; the response still echoes the user's question.
+Answers are cached only in process (`LRUAnswerCache`, keyed by `rag.pipeline.answer_key` of that
+effective question); serving never writes `data/rag/llm_cache`.
 """
 
 import logging
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar
@@ -255,6 +257,31 @@ class _MappedStream:
             raise map_error(exc, self.secrets) from exc
 
 
+class _ClosingStream:
+    """One request's view of the streaming client: `close()` closes every stream it opened
+    (and so the provider's stream), without waiting for garbage collection."""
+
+    def __init__(self, inner: StreamingLLM) -> None:
+        self.inner = inner
+        self.opened: list[Iterator[str]] = []
+
+    def stream(self, req: LLMRequest) -> Iterator[str]:
+        it = self.inner.stream(req)
+        self.opened.append(it)
+        return it
+
+    def close(self) -> None:
+        for it in self.opened:
+            _close_iterator(it)
+
+
+def _close_iterator(it: Iterator[object]) -> None:
+    """`close()` a generator (runs its `finally` blocks now); other iterators are left alone."""
+    close = getattr(it, "close", None)
+    if callable(close):
+        close()
+
+
 @dataclass
 class _Retrieval:
     retrieval_query: str
@@ -387,22 +414,23 @@ class ServingService:
         start = self._clock()
         mode = self.validate(req)
         r = self._retrieve(req, self._ask_k(req), mode)
+        query = r.retrieval_query  # what Part 4 generated from (and the answer cache key)
         try:
-            text = self._cached(req.query, r.chunks)
+            text = self._cached(query, r.chunks)
             generate_ms: float | None = None
             if text is not None:
-                answer = self.pipeline.result(req.query, text, r.chunks)
+                answer = self.pipeline.result(query, text, r.chunks)
             else:
                 with self._answer_slot():
                     gen_start = self._clock()
-                    answer = self.pipeline.answer_from(req.query, r.chunks)
+                    answer = self.pipeline.answer_from(query, r.chunks)
                     generate_ms = self._ms(gen_start)
         except (ContextTooLongError, EmptyReplyError) as exc:
             raise as_serving_error(exc) from exc
         cached = text is not None and bool(r.chunks)
         return self._ask_response(req, request_id, r, answer, cached, start, generate_ms, None)
 
-    def ask_events(self, req: AskRequest, request_id: str) -> Iterator[AskEvent]:
+    def ask_events(self, req: AskRequest, request_id: str) -> Generator[AskEvent, None, None]:
         """`ask` as events: meta, passages (the context, before generation), token*, answer.
         Any failure ends the stream with one error event."""
         start = self._clock()
@@ -419,24 +447,31 @@ class ServingService:
             )
             r = self._retrieve(req, self._ask_k(req), mode)
             yield PassagesEvent(passages=r.passages)
-            text = self._cached(req.query, r.chunks)
+            query = r.retrieval_query
+            text = self._cached(query, r.chunks)
             first_token_ms: float | None = None
             generate_ms: float | None = None
             if text is not None:
                 first_token_ms = self._ms(start)
                 yield TokenEvent(text=text)
-                answer = self.pipeline.result(req.query, text, r.chunks)
+                answer = self.pipeline.result(query, text, r.chunks)
             else:
                 with self._answer_slot():
                     gen_start = self._clock()
                     final: RagAnswer | None = None
-                    for event in self.pipeline.stream_from(req.query, r.chunks, self._stream_llm):
-                        if isinstance(event, Token):
-                            if first_token_ms is None:
-                                first_token_ms = self._ms(start)
-                            yield TokenEvent(text=event.text)
-                        elif isinstance(event, Final):
-                            final = event.answer
+                    llm = _ClosingStream(self._stream_llm)
+                    events = self.pipeline.stream_from(query, r.chunks, llm)
+                    try:
+                        for event in events:
+                            if isinstance(event, Token):
+                                if first_token_ms is None:
+                                    first_token_ms = self._ms(start)
+                                yield TokenEvent(text=event.text)
+                            elif isinstance(event, Final):
+                                final = event.answer
+                    finally:  # also when this generator is closed (the client went away)
+                        _close_iterator(events)
+                        llm.close()
                     generate_ms = self._ms(gen_start)
                 if final is None:  # pragma: no cover - stream_from always ends with Final
                     raise Internal("the answer stream ended without a final answer")

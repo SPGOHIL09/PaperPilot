@@ -163,7 +163,9 @@
       return;
     }
     try {
-      const resp = await fetch(`v1/papers?q=${encodeURIComponent(q)}&limit=10`);
+      const resp = await fetch(`v1/papers?q=${encodeURIComponent(q)}&limit=10`, {
+        headers: headers(false), // the key, when one is set (the catalog is private)
+      });
       if (!resp.ok) {
         clear(list);
         list.appendChild(el("li", { text: await errorText(resp) }));

@@ -8,6 +8,7 @@ import json
 import logging
 import tarfile
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -326,14 +327,25 @@ def test_existing_bundle_needs_force(repo: tuple[Settings, Path], tmp_path: Path
     assert not (dest / "data/index/bm25").exists()
 
 
-def test_dest_not_a_bundle_needs_force(repo: tuple[Settings, Path], tmp_path: Path) -> None:
+def test_dest_not_a_bundle_is_never_replaced(repo: tuple[Settings, Path], tmp_path: Path) -> None:
     settings, _ = repo
     build(repo)
     dest = tmp_path / "dest"
     dest.mkdir()
     (dest / "other.txt").write_text("x")
+    for force in (False, True):  # not ours to delete, even with --force
+        with pytest.raises(FileExistsError, match="neither a bundle nor empty"):
+            fetch.run_fetch(settings, str(settings.serve_bundle_dir), dest, force=force)
+    assert (dest / "other.txt").read_text() == "x"
+    a_file = tmp_path / "a-file"
+    a_file.write_text("y")
     with pytest.raises(FileExistsError):
-        fetch.run_fetch(settings, str(settings.serve_bundle_dir), dest)
+        fetch.run_fetch(settings, str(settings.serve_bundle_dir), a_file, force=True)
+    assert a_file.read_text() == "y"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    fetch.run_fetch(settings, str(settings.serve_bundle_dir), empty)
+    assert (empty / "bundle.json").is_file()
 
 
 class FakeResponse(io.BytesIO):
@@ -414,3 +426,175 @@ def test_mask_url() -> None:
     )
     assert fetch.mask_url("https://h.io/x.tar") == "https://h.io/x.tar"
     assert fetch.mask_url("/local/path.tar") == "/local/path.tar"
+
+
+# ---------- redirects ----------
+
+
+def _redirect(url: str, newurl: str, auth: bool = True) -> urllib.request.Request | None:
+    headers = {"Authorization": "Basic c2VjcmV0"} if auth else {}
+    req = urllib.request.Request(url, headers=headers)
+    handler = fetch.SafeRedirectHandler()
+    return handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, newurl)
+
+
+def test_redirect_same_origin_keeps_authorization() -> None:
+    new = _redirect("https://example.com/b.tar", "https://example.com/v2/b.tar")
+    assert new is not None and new.get_header("Authorization") == "Basic c2VjcmV0"
+
+
+@pytest.mark.parametrize(
+    "newurl",
+    [
+        "https://cdn.example.net/b.tar",  # another host
+        "https://example.com:8443/b.tar",  # another port
+    ],
+)
+def test_redirect_to_another_origin_drops_authorization(newurl: str) -> None:
+    new = _redirect("https://example.com/b.tar", newurl)
+    assert new is not None and new.full_url == newurl
+    assert not new.has_header("Authorization")
+    assert "Authorization" not in new.unredirected_hdrs
+
+
+@pytest.mark.parametrize(
+    "newurl", ["http://example.com/b.tar", "ftp://example.com/b.tar", "file:///etc/passwd"]
+)
+def test_redirect_to_non_https_is_refused(newurl: str) -> None:
+    with pytest.raises(ValueError, match="refusing a redirect"):
+        _redirect("https://u:pw@example.com/b.tar", newurl)
+
+
+def test_redirect_to_http_localhost_is_allowed() -> None:
+    new = _redirect("http://127.0.0.1:8080/b.tar", "http://localhost:8080/b.tar", auth=False)
+    assert new is not None
+
+
+def test_open_url_uses_the_safe_redirect_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    class Opener:
+        def open(self, request: urllib.request.Request, timeout: float) -> io.BytesIO:
+            seen["auth"] = request.get_header("Authorization")
+            seen["url"] = request.full_url
+            return io.BytesIO(b"x")
+
+    def build_opener(*handlers: Any) -> Opener:
+        seen["handlers"] = handlers
+        return Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    fetch.open_url("https://alice:s3cret@example.com/b.tar")
+    assert seen["handlers"] == (fetch.SafeRedirectHandler,)
+    assert seen["url"] == "https://example.com/b.tar"  # credentials moved to the header
+    assert seen["auth"].startswith("Basic ")
+
+
+# ---------- --with-index ----------
+
+
+def _embedded_index(settings: Settings) -> int:
+    """A small embedded base index at settings.qdrant_location (qdrant-client local mode)."""
+    import numpy as np
+
+    from paperpilot.indexing.schema import Chunk
+    from paperpilot.indexing.store import open_qdrant, recreate_collection, upsert_chunks
+
+    chunks = [
+        Chunk(chunk_id=f"2101.0000{i}#0000", paper_id=f"2101.0000{i}", title="T", section="S",
+              text=f"text {i}")
+        for i in range(3)
+    ]  # fmt: skip
+    vectors = np.eye(3, 8, dtype=np.float32) + 0.1
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)  # cosine: stored normalized
+    client = open_qdrant(settings.qdrant_location)
+    recreate_collection(client, settings.qdrant_collection, 8)
+    upsert_chunks(client, settings.qdrant_collection, chunks, vectors)
+    client.close()
+    return len(chunks)
+
+
+def test_bundle_with_index_fetch_and_push_from_it(
+    repo: tuple[Settings, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A machine with only the fetched bundle seeds a Qdrant server from it."""
+    from qdrant_client import QdrantClient
+    from typer.testing import CliRunner
+
+    from paperpilot.indexing import retrievers
+    from paperpilot.serving import cli as serving_cli
+    from paperpilot.serving import qdrant
+
+    settings, _ = repo
+    points = _embedded_index(settings)
+    # The base index predates manifests: metrics/index.json has what the manifest needs.
+    (settings.metrics_dir / "index.json").write_text(
+        json.dumps({"embedding_model": HUB_ID, "chunks_digest": CHUNKS_DIGEST, "embedding_dim": 8})
+    )
+    assert retrievers.read_manifest(settings) is None
+
+    stats = build(repo, with_index=True)
+    out = settings.serve_bundle_dir
+    manifest = json.loads((out / "bundle.json").read_text())
+    assert manifest["qdrant"]["included"] is True
+    assert manifest["qdrant"]["path"] == "data/index/qdrant"
+    assert "push-index --from" in manifest["qdrant"]["note"]
+    assert "data/index/manifest.json" in manifest["files"]
+    index_files = [f for f in manifest["files"] if f.startswith("data/index/qdrant/")]
+    assert index_files and all(len(manifest["files"][f]["sha256"]) == 64 for f in index_files)
+    assert stats["index"] == "data/index/qdrant" and stats["index_bytes"] > 0
+    written = json.loads((out / "data/index/manifest.json").read_text())
+    assert (written["dim"], written["collection"], written["chunks_digest"]) == (
+        8,
+        "papers",
+        CHUNKS_DIGEST,
+    )
+    assert written["model_digest"] == retrievers.model_digest(HUB_ID)
+
+    # Fetch it elsewhere (verified), then push from the fetched copy with no repo settings.
+    dest = tmp_path / "elsewhere" / "serving"
+    fetch.run_fetch(settings, str(out), dest)
+    server = QdrantClient(location=":memory:")
+    server.close = lambda **kwargs: None  # type: ignore[method-assign]  # keep it for asserts
+    bare = Settings(
+        _env_file=None, qdrant_location="http://qdrant:6333", data_dir=tmp_path / "none"
+    )
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: bare)
+    monkeypatch.setattr(qdrant, "open_server", lambda url, api_key=None, timeout=10: server)
+    result = CliRunner().invoke(
+        serving_cli.serve_app, ["push-index", "--from", str(dest / "data/index/qdrant")]
+    )
+    assert result.exit_code == 0, result.output
+    stored = qdrant.read_server_manifest(server, "papers")
+    assert stored is not None and stored["points"] == points
+    assert stored["chunks_digest"] == CHUNKS_DIGEST
+    assert stored["pushed_from"].endswith("data/index/qdrant#papers")
+
+
+def test_bundle_with_index_needs_the_index(repo: tuple[Settings, Path]) -> None:
+    with pytest.raises(FileNotFoundError, match="base index"):
+        build(repo, with_index=True)
+    settings, _ = repo
+    assert not settings.serve_bundle_dir.exists()
+
+
+def test_push_from_a_folder_without_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from paperpilot.serving import cli as serving_cli
+
+    bare = Settings(_env_file=None, qdrant_location="http://qdrant:6333")
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: bare)
+    folder = tmp_path / "index" / "qdrant"
+    folder.mkdir(parents=True)
+    runner = CliRunner()
+    result = runner.invoke(serving_cli.serve_app, ["push-index", "--from", str(folder)])
+    assert result.exit_code == 1 and "manifest.json is missing" in result.output
+    missing = runner.invoke(serving_cli.serve_app, ["push-index", "--from", str(tmp_path / "no")])
+    assert missing.exit_code == 1 and "does not exist" in missing.output
+    a_file = tmp_path / "f"
+    a_file.write_text("x")
+    not_dir = runner.invoke(serving_cli.serve_app, ["push-index", "--from", str(a_file)])
+    assert not_dir.exit_code == 1 and "not an embedded index folder" in not_dir.output

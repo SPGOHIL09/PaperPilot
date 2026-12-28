@@ -49,8 +49,9 @@ from paperpilot.indexing.store import open_qdrant
 from paperpilot.reranking import names as reranker_names
 from paperpilot.reranking.model import Reranker, load_reranker
 from paperpilot.serving import qdrant
+from paperpilot.serving.bundle import git_commit
 from paperpilot.serving.errors import NotReady
-from paperpilot.serving.llm import StreamingLiteLLM
+from paperpilot.serving.llm import RateLimitedLLM, RateLimiter, StreamingLiteLLM
 from paperpilot.serving.redact import redact, secrets_of
 from paperpilot.serving.schemas import (
     AppInfo,
@@ -141,6 +142,12 @@ def _app_version() -> str:
         return importlib.metadata.version("paperpilot")
     except importlib.metadata.PackageNotFoundError:
         return paperpilot.__version__
+
+
+def app_git_commit() -> str:
+    """The commit being served: $GIT_COMMIT (the Docker image), else `git rev-parse HEAD`
+    (a native checkout), else "unknown"."""
+    return os.environ.get("GIT_COMMIT") or git_commit() or "unknown"
 
 
 def _empty_bm25() -> BM25Index:
@@ -430,13 +437,17 @@ def load_service(settings: Settings) -> ServingService:
         # 5. LLM clients (no call) and the Ollama probe (never fails startup)
         with s.step("llm"):
             api_key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
-            llm = LiteLLMClient(
-                settings.llm_model,
-                rpm=settings.serve_llm_rpm,
-                api_key=api_key,
-                max_retries=settings.serve_llm_retries,
+            limiter = RateLimiter(settings.serve_llm_rpm)  # one budget for /v1/ask and streams
+            llm = RateLimitedLLM(
+                LiteLLMClient(
+                    settings.llm_model,
+                    rpm=0,  # limited by the shared limiter instead
+                    api_key=api_key,
+                    max_retries=settings.serve_llm_retries,
+                ),
+                limiter,
             )
-            streaming_llm = StreamingLiteLLM.from_settings(settings)
+            streaming_llm = StreamingLiteLLM.from_settings(settings, limiter=limiter)
             try:
                 reachable, ollama_digest = probe_ollama(settings)
             except Exception:  # pragma: no cover - probe_ollama already catches
@@ -462,7 +473,7 @@ def load_service(settings: Settings) -> ServingService:
         info = ModelsResponse(
             app=AppInfo(
                 version=_app_version(),
-                git_commit=os.environ.get("GIT_COMMIT") or "unknown",
+                git_commit=app_git_commit(),
                 started_at=started_at,
                 startup_s=s.seconds,
             ),

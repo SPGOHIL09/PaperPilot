@@ -9,7 +9,13 @@ import pytest
 from paperpilot.config import Settings
 from paperpilot.evaluation.llm import LLMRequest
 from paperpilot.serving import errors
-from paperpilot.serving.llm import RateLimiter, StreamingLiteLLM, llm_options, map_error
+from paperpilot.serving.llm import (
+    RateLimitedLLM,
+    RateLimiter,
+    StreamingLiteLLM,
+    llm_options,
+    map_error,
+)
 
 REQ = LLMRequest(
     key="k",
@@ -292,3 +298,86 @@ def test_stream_errors_are_redacted_with_the_settings_keys(
         list(llm.stream(REQ))
     _assert_clean(info.value.message)
     assert "custom-key-without-prefix" not in info.value.message
+
+
+class _ClosableStream:
+    """A provider stream with `close()`, like litellm's `CustomStreamWrapper`."""
+
+    def __init__(self, items: list[Any]) -> None:
+        self.items = iter(items)
+        self.closed = False
+
+    def __iter__(self) -> "_ClosableStream":
+        return self
+
+    def __next__(self) -> Any:
+        return next(self.items)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_provider_stream_closed_when_the_consumer_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _ClosableStream([_chunk("a"), _chunk("b"), _chunk("c")])
+    monkeypatch.setattr(litellm, "completion", lambda **kwargs: provider)
+    client, _ = _client()
+    stream = client.stream(REQ)
+    assert next(stream) == "a"
+    assert not provider.closed
+    stream.close()  # GeneratorExit: the client went away
+    assert provider.closed
+
+
+def test_provider_stream_closed_after_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _ClosableStream([_chunk("a"), SimpleNamespace(choices=[])])
+    monkeypatch.setattr(litellm, "completion", lambda **kwargs: provider)
+    client, _ = _client(retries=0)
+    with pytest.raises(errors.LLMBadReply):
+        list(client.stream(REQ))
+    assert provider.closed
+
+
+def test_bad_stream_chunk_message_is_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_completion(**kwargs: Any) -> Iterator[Any]:
+        yield SimpleNamespace(choices=[], key="my-configured-key", url="http://u:pw@h", x="y" * 500)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    client, _ = _client(retries=0, secrets=["my-configured-key"])
+    with pytest.raises(errors.LLMBadReply) as err:
+        list(client.stream(REQ))
+    message = err.value.message
+    assert "my-configured-key" not in message and "pw@" not in message
+    assert len(message) <= 300
+
+
+def test_shared_rate_limiter_spaces_ask_and_stream_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [0.0]
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(60, clock=lambda: now[0], sleep=sleep)  # one call per second
+
+    class Inner:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, req: LLMRequest) -> str:
+            self.calls += 1
+            return "ok"
+
+    inner = Inner()
+    ask = RateLimitedLLM(inner, limiter)
+    monkeypatch.setattr(litellm, "completion", lambda **kwargs: iter([_chunk("x")]))
+    stream = StreamingLiteLLM(limiter=limiter, sleep=sleep, rpm=0)
+    assert stream.limiter is limiter
+
+    assert ask.complete(REQ) == "ok"
+    assert list(stream.stream(REQ)) == ["x"]  # waits for the slot after /v1/ask's call
+    assert ask.complete(REQ) == "ok"
+    assert inner.calls == 2
+    assert waits == [pytest.approx(1.0), pytest.approx(1.0)]

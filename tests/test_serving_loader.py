@@ -397,3 +397,32 @@ def test_server_client_closed_by_service_and_on_strict_failure(env: dict[str, An
     with pytest.raises(loader.StartupError, match="self-check"):
         loader.load_service(env["settings"])
     assert closed == [True, True]
+
+
+def test_one_rate_limiter_for_ask_and_stream(env: dict[str, Any]) -> None:
+    from paperpilot.serving.llm import RateLimitedLLM, StreamingLiteLLM
+
+    settings = env["settings"].model_copy(update={"serve_llm_rpm": 30})
+    service = loader.load_service(settings)
+    ask_llm = service.pipeline.llm.inner  # type: ignore[attr-defined]  # _MappedLLM -> limited
+    streaming = service._stream_llm.inner
+    assert isinstance(ask_llm, RateLimitedLLM) and isinstance(streaming, StreamingLiteLLM)
+    assert ask_llm.limiter is streaming.limiter  # one budget for /v1/ask and the streams
+    assert ask_llm.limiter.interval == pytest.approx(2.0)
+    assert ask_llm.inner.min_interval == 0  # type: ignore[attr-defined]  # no second limiter
+    service.close()
+
+
+def test_git_commit_from_env_then_git_then_unknown(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_COMMIT", "abc123")
+    assert loader.app_git_commit() == "abc123"
+    service = loader.load_service(env["settings"])
+    assert service.models().app.git_commit == "abc123"
+    service.close()
+    monkeypatch.delenv("GIT_COMMIT")
+    monkeypatch.setattr(loader, "git_commit", lambda: "f" * 40)
+    assert loader.app_git_commit() == "f" * 40
+    monkeypatch.setattr(loader, "git_commit", lambda: None)
+    assert loader.app_git_commit() == "unknown"

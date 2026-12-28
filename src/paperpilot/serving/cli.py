@@ -60,33 +60,12 @@ def serve_openapi() -> None:
     print_openapi()
 
 
-def _source_manifest(resolved: Settings) -> dict[str, Any]:
-    """The manifest of the embedded index of `resolved` (a resolved retriever).
+def _connection_errors() -> tuple[type[BaseException], ...]:
+    """Errors of an unreachable or failing server (httpx and the Qdrant client's wrappers)."""
+    import httpx
+    from qdrant_client.http.exceptions import ApiException
 
-    The base index may predate manifests: then it is built from metrics/index.json."""
-    from paperpilot.indexing import retrievers
-
-    manifest = retrievers.read_manifest(resolved)
-    if manifest is not None:
-        return manifest
-    if resolved.retriever != retrievers.BASE:
-        raise FileNotFoundError(
-            f"no index manifest for retriever {resolved.retriever!r} "
-            f"({retrievers.manifest_path(resolved)}); "
-            f"run `paperpilot index --retriever {resolved.retriever}`"
-        )
-    metrics_path = resolved.metrics_dir / "index.json"
-    if not metrics_path.is_file():
-        raise FileNotFoundError(f"{metrics_path} is missing; run `uv run dvc repro index`")
-    metrics = json.loads(metrics_path.read_text())
-    return {
-        "retriever": resolved.retriever,
-        "embedding_model": resolved.embedding_model,
-        "model_digest": retrievers.model_digest(resolved.embedding_model),
-        "chunks_digest": metrics["chunks_digest"],
-        "dim": metrics["embedding_dim"],
-        "collection": resolved.qdrant_collection,
-    }
+    return (httpx.HTTPError, ApiException, ConnectionError, TimeoutError)
 
 
 @serve_app.command("push-index")
@@ -98,50 +77,80 @@ def serve_push_index(
         str | None,
         typer.Option(help="Qdrant server URL (default: PAPERPILOT_QDRANT_LOCATION if a URL)."),
     ] = None,
+    from_: Annotated[
+        Path | None,
+        typer.Option(
+            "--from",
+            help="Embedded index folder to push, e.g. a fetched bundle's "
+            "build/serving/data/index/qdrant (its manifest.json sits next to it). "
+            "Default: the retriever's index from the settings.",
+        ),
+    ] = None,
     force: Annotated[bool, typer.Option(help="Replace an existing target collection.")] = False,
 ) -> None:
     """Copy the embedded index's vectors (no re-embedding) into a Qdrant server collection."""
     from paperpilot.indexing.retrievers import resolve_retriever
     from paperpilot.indexing.store import open_qdrant
     from paperpilot.serving import qdrant
+    from paperpilot.serving.bundle import folder_manifest, index_manifest
 
     settings = get_settings()
     target = to or settings.qdrant_location
     if not qdrant.is_server(target):
         typer.echo(f"the target {target!r} is not a Qdrant server URL (http:// or https://)")
         raise typer.Exit(2)
-    try:
-        resolved = resolve_retriever(
-            settings.model_copy(update={"retriever": retriever or settings.retriever})
-        )
-    except ValueError as e:
-        typer.echo(str(e))
-        raise typer.Exit(2) from None
-    source = resolved.qdrant_location
-    if qdrant.is_server(source) or source == ":memory:" or not Path(source).is_dir():
-        typer.echo(f"the source {source!r} is not an embedded index folder; build it first")
-        raise typer.Exit(1)
+    if from_ is not None:
+        source = str(from_)
+        try:
+            manifest = folder_manifest(from_)
+        except (OSError, ValueError) as e:
+            typer.echo(f"cannot read the index manifest: {e}")
+            raise typer.Exit(1) from None
+        if retriever is not None and manifest.get("retriever") not in (None, retriever):
+            typer.echo(
+                f"--retriever {retriever!r} does not match the folder's index "
+                f"({manifest.get('retriever')!r})"
+            )
+            raise typer.Exit(2)
+        collection = str(manifest["collection"])
+    else:
+        try:
+            resolved = resolve_retriever(
+                settings.model_copy(update={"retriever": retriever or settings.retriever})
+            )
+        except ValueError as e:
+            typer.echo(str(e))
+            raise typer.Exit(2) from None
+        source = resolved.qdrant_location
+        if qdrant.is_server(source) or source == ":memory:" or not Path(source).is_dir():
+            typer.echo(f"the source {source!r} is not an embedded index folder; build it first")
+            raise typer.Exit(1)
+        try:
+            manifest = index_manifest(resolved)
+        except (FileNotFoundError, KeyError) as e:
+            typer.echo(f"cannot build the index manifest: {e}")
+            raise typer.Exit(1) from None
+        collection = resolved.qdrant_collection
+    manifest["pushed_from"] = f"{source}#{collection}"
 
     try:
-        manifest = _source_manifest(resolved)
-    except (FileNotFoundError, KeyError) as e:
-        typer.echo(f"cannot build the index manifest: {e}")
+        source_client = open_qdrant(source)
+    except (OSError, RuntimeError) as e:  # e.g. locked by a running API, or read-only
+        typer.echo(f"cannot open the embedded index {source}: {e}")
         raise typer.Exit(1) from None
-    manifest["pushed_from"] = f"{source}#{resolved.qdrant_collection}"
-
-    source_client = open_qdrant(source)
     target_client = qdrant.open_server(target, settings.qdrant_api_key)
     try:
         stats = qdrant.push_collection(
-            source_client,
-            resolved.qdrant_collection,
-            target_client,
-            resolved.qdrant_collection,
-            manifest,
-            force=force,
+            source_client, collection, target_client, collection, manifest, force=force
         )
     except qdrant.PushError as e:
         typer.echo(f"push refused or failed: {e}")
+        raise typer.Exit(1) from None
+    except ValueError as e:  # embedded Qdrant: the source collection does not exist
+        typer.echo(f"push failed: {e}")
+        raise typer.Exit(1) from None
+    except _connection_errors() as e:
+        typer.echo(f"cannot reach the Qdrant server {target}: {type(e).__name__}: {e}")
         raise typer.Exit(1) from None
     finally:
         source_client.close()  # embedded Qdrant locks its folder until closed
@@ -176,10 +185,21 @@ def serve_bundle(
     ] = None,
     no_bm25: Annotated[bool, typer.Option(help="Leave the BM25 index out.")] = False,
     archive: Annotated[bool, typer.Option(help="Also write <out>.tar and its .sha256.")] = False,
+    with_index: Annotated[
+        bool,
+        typer.Option(
+            help="Also ship the embedded base index (data/index/qdrant, ~1.1 GB) and its "
+            "manifest, so a machine without the repo data can seed a Qdrant server with "
+            "`serve push-index --from <bundle>/data/index/qdrant`."
+        ),
+    ] = False,
 ) -> None:
-    """Build the private serving bundle (models, BM25, catalog; no vectors, no secrets)."""
-    from paperpilot.serving.bundle import run_bundle
+    """Build the private serving bundle (models, BM25, catalog; no secrets; vectors only with
+    --with-index)."""
+    from paperpilot.serving.bundle import INDEX_SIZE, run_bundle
 
+    if with_index:
+        typer.echo(f"--with-index: copying the embedded base index ({INDEX_SIZE})", err=True)
     try:
         stats = run_bundle(
             get_settings(),
@@ -188,11 +208,19 @@ def serve_bundle(
             include_embedder=embedder or (),
             no_bm25=no_bm25,
             archive=archive,
+            with_index=with_index,
         )
-    except (FileNotFoundError, FileExistsError, ValueError) as e:
+    except (FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as e:
         typer.echo(f"bundle failed: {e}")
         raise typer.Exit(1) from None
     typer.echo(json.dumps(stats, indent=2, default=str))
+    if with_index:
+        gb = stats["index_bytes"] / 1e9
+        typer.echo(
+            f"the bundle includes the index ({gb:.2f} GB); seed a Qdrant server with "
+            f"`paperpilot serve push-index --from <bundle>/{stats['index']}`",
+            err=True,
+        )
 
 
 @serve_app.command("fetch")
@@ -254,6 +282,9 @@ def serve_bench(
     except (RuntimeError, ValueError, OSError) as e:
         typer.echo(f"bench failed: {e}")
         raise typer.Exit(1) from None
+    except _connection_errors() as e:
+        typer.echo(f"bench failed: cannot reach the API ({type(e).__name__}: {e})")
+        raise typer.Exit(1) from None
     typer.echo(json.dumps(result, indent=2, default=str))
 
 
@@ -276,6 +307,9 @@ def serve_parity(
         result = run_parity(settings, _base_url(settings, url), profile, check=cast(Any, check))
     except (RuntimeError, ValueError, OSError) as e:
         typer.echo(f"parity failed: {e}")
+        raise typer.Exit(1) from None
+    except _connection_errors() as e:
+        typer.echo(f"parity failed: cannot reach the API ({type(e).__name__}: {e})")
         raise typer.Exit(1) from None
     typer.echo(json.dumps(result, indent=2, default=str))
 

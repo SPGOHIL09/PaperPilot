@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from paperpilot.config import Settings
 from paperpilot.indexing.search import Hit
+from paperpilot.rag.pipeline import answer_key
 from paperpilot.reranking.search import RerankingSearcher
 from paperpilot.serving.errors import (
     Busy,
@@ -135,17 +136,35 @@ def test_mode_unavailable(settings: Settings) -> None:
 # ---------- paper-scoped questions ----------
 
 
-def test_paper_suffix_and_raw_question_for_the_llm(settings: Settings) -> None:
+def test_paper_suffix_goes_to_retrieval_and_generation(settings: Settings) -> None:
     llm = FakeLLM()
     service = make_service(settings, llm=llm)
     q = "What does it freeze?"
+    suffixed = q + ' (paper: "LoRA")'
     res = service.search(SearchRequest(query=q, paper_id="2106.09685"), "rid")
-    assert res.retrieval_query == q + ' (paper: "LoRA")'
+    assert res.retrieval_query == suffixed
     assert len({p.paper_id for p in res.passages}) > 1  # the title steers; no hard filter
 
-    service.ask(AskRequest(query=q, paper_id="2106.09685"), "rid")
-    user = llm.requests[0].messages[-1]["content"]
-    assert user.endswith(f"Question: {q}")
+    # Part 4 generated from the suffixed question: the served LLM sees the same text.
+    scoped = service.ask(AskRequest(query=q, paper_id="2106.09685"), "rid")
+    assert scoped.query == q  # the response echoes the user's question
+    req = llm.requests[0]
+    assert req.messages[-1]["content"].endswith(f"Question: {suffixed}")
+    context = [p.chunk_id for p in scoped.passages]
+    assert req.key == answer_key(settings.llm_model, suffixed, context, "rag-v1")
+
+    # The answer cache is keyed by the effective (suffixed) question: the same question
+    # without the paper scope and the same context is a different entry.
+    again = service.ask(AskRequest(query=q, paper_id="2106.09685"), "rid")
+    assert again.cached and len(llm.requests) == 1
+    (event,) = [
+        e
+        for e in _events(service, AskRequest(query=q, paper_id="2106.09685"))
+        if isinstance(e, AnswerEvent)
+    ]
+    assert event.response.cached  # the stream shares the cache entry
+    assert service.pipeline.cache is not None
+    assert service.pipeline.cache.get(answer_key(settings.llm_model, q, context, "rag-v1")) is None
 
 
 def test_unknown_paper(settings: Settings) -> None:
@@ -277,7 +296,8 @@ def test_event_order(settings: Settings) -> None:
     assert [c.chunk_id for c in res.citations] == [passages.passages[0].chunk_id]
     assert res.passages[0].cited and not res.cached
     assert res.timings.first_token_ms is not None and res.timings.first_token_ms >= 0
-    assert stream.requests[0].messages[-1]["content"].endswith(f"Question: {QUERY}")
+    suffixed = QUERY + ' (paper: "LoRA")'
+    assert stream.requests[0].messages[-1]["content"].endswith(f"Question: {suffixed}")
     assert {e.EVENT for e in events} == {"meta", "passages", "token", "answer"}
 
 

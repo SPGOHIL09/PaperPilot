@@ -12,6 +12,10 @@ file is checked against the sha256 and size in `bundle.json`, no extra file is a
 model weights are checked against their recorded digests. Only then is the bundle moved to
 `dest`; an existing different bundle is replaced only with `force`.
 
+Redirects are followed only to `https://` (or `http://` on localhost), and the
+`Authorization` header is dropped when a redirect leaves the original origin (scheme, host,
+port), so the credentials never reach another host (e.g. a storage CDN).
+
 URLs are logged and reported with credentials masked (`user:pass@` and query values).
 """
 
@@ -57,9 +61,41 @@ def mask_url(url: str) -> str:
     return urlunsplit((parts.scheme, netloc, parts.path, query, ""))
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    parts = urlsplit(url)
+    port = parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").lower(), port
+
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follows redirects only to https (http only on localhost) and drops `Authorization`
+    when the redirect changes the origin."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        parts = urlsplit(newurl)
+        local_http = parts.scheme == "http" and (parts.hostname or "") in LOCAL_HOSTS
+        if parts.scheme != "https" and not local_http:
+            raise ValueError(
+                f"refusing a redirect from {mask_url(req.full_url)} to {mask_url(newurl)}: "
+                "only https (or http on localhost) is followed"
+            )
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _origin(newurl) != _origin(req.full_url):
+            new.remove_header("Authorization")
+        return new
+
+
 def open_url(url: str, timeout: float = DOWNLOAD_TIMEOUT_S) -> IO[bytes]:
-    """Open `url` for streaming; `user:pass@` in the URL becomes a basic-auth header.
-    Tests replace this function."""
+    """Open `url` for streaming; `user:pass@` in the URL becomes a basic-auth header, which is
+    not sent on to another origin (`SafeRedirectHandler`). Tests replace this function."""
     parts = urlsplit(url)
     headers = {"User-Agent": "paperpilot-fetch"}
     if parts.username is not None:
@@ -73,7 +109,8 @@ def open_url(url: str, timeout: float = DOWNLOAD_TIMEOUT_S) -> IO[bytes]:
             netloc += f":{parts.port}"
         url = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
     request = urllib.request.Request(url, headers=headers)
-    return cast(IO[bytes], urllib.request.urlopen(request, timeout=timeout))
+    opener = urllib.request.build_opener(SafeRedirectHandler)
+    return cast(IO[bytes], opener.open(request, timeout=timeout))
 
 
 # ---------- getting the bytes ----------
@@ -286,8 +323,9 @@ def run_fetch(
     (default `settings.serve_bundle_dir`), verify it and return stats.
 
     ValueError without a source or for an unsupported / plain-http URL; BundleError when
-    verification fails (nothing in `dest` changes); FileExistsError when `dest` holds something
-    else than this bundle and `force` is not set."""
+    verification fails (nothing in `dest` changes); FileExistsError when `dest` holds another
+    bundle and `force` is not set, or when `dest` is neither a bundle nor an empty folder (never
+    replaced, even with `force`: it is not ours to delete)."""
     source = source or settings.serve_bundle_url
     if not source:
         raise ValueError("no bundle source: pass one or set PAPERPILOT_SERVE_BUNDLE_URL")
@@ -296,8 +334,11 @@ def run_fetch(
     not_a_bundle = dest.exists() and (
         not dest.is_dir() or (any(dest.iterdir()) and not existing.is_file())
     )
-    if not_a_bundle and not force:
-        raise FileExistsError(f"{dest} exists and is not a bundle; use --force to replace it")
+    if not_a_bundle:
+        raise FileExistsError(
+            f"{dest} exists and is neither a bundle nor empty; refusing to replace it "
+            "(choose another destination)"
+        )
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     work = dest.with_name(f".{dest.name}.fetching")
@@ -318,10 +359,8 @@ def run_fetch(
                     f"{dest} holds another bundle (created {old.get('created_at')}); "
                     "use --force to replace it"
                 )
-        if dest.is_dir():
+        if dest.is_dir():  # a bundle or an empty folder (checked above)
             shutil.rmtree(dest)
-        elif dest.exists():
-            dest.unlink()
         root.rename(dest)
     finally:
         shutil.rmtree(work, ignore_errors=True)

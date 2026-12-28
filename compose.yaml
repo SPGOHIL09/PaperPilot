@@ -1,6 +1,14 @@
 # PaperPilot serving stack (Part 7): Qdrant server + the API, ports bound to localhost only.
 #   docker compose up -d                      # needs the bundle in ./build/serving (serve fetch)
-#   uv run paperpilot serve push-index --to http://127.0.0.1:6333   # vectors into Qdrant, once
+# The Qdrant server starts empty: copy the vectors into it once (they persist in the volume).
+#   From the repo (the embedded index in data/index/qdrant):
+#     uv run paperpilot serve push-index --to http://127.0.0.1:6333
+#   From a bundle built with `serve bundle --with-index` (no repo data needed; the folder is
+#   mounted read-write because embedded Qdrant locks it, and as your user so it can):
+#     docker compose run --rm --user "$(id -u):$(id -g)" \
+#       -v "$PWD/build/serving/data/index:/seed" api \
+#       paperpilot serve push-index --from /seed/qdrant
+#   then `docker compose restart api` if it started before the push.
 # Secrets (API keys) are passed through from the shell / .env at run time, never baked in.
 name: paperpilot
 
@@ -41,7 +49,8 @@ services:
     environment:
       PAPERPILOT_QDRANT_LOCATION: http://qdrant:6333
       # A host Ollama on a Mac (Docker cannot use Metal); any LiteLLM endpoint works.
-      PAPERPILOT_LLM_API_BASE: ${PAPERPILOT_LLM_API_BASE:-http://host.docker.internal:11434}
+      # The default applies only when unset (`-`, not `:-`): an empty value means no api_base.
+      PAPERPILOT_LLM_API_BASE: ${PAPERPILOT_LLM_API_BASE-http://host.docker.internal:11434}
       PAPERPILOT_SERVE_STRICT: ${PAPERPILOT_SERVE_STRICT:-true}
       # Passed through only when set in the shell or .env (no defaults, no secrets in this file).
       PAPERPILOT_SERVE_API_KEY:

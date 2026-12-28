@@ -211,3 +211,60 @@ def test_cli_push_index_missing_retriever_index(cli_env: QdrantClient) -> None:
         serving_cli.serve_app, ["push-index", "--retriever", "Bad Name", "--to", "http://q:6333"]
     )
     assert bad.exit_code == 2
+
+
+# --- clean CLI errors ---------------------------------------------------------------------
+
+
+def test_cli_push_index_unreachable_server(
+    cli_env: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    def unreachable(*args: object, **kwargs: object) -> None:
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(qdrant, "push_collection", unreachable)
+    result = CliRunner().invoke(serving_cli.serve_app, ["push-index", "--to", "http://q:6333"])
+    assert result.exit_code == 1
+    assert "cannot reach the Qdrant server" in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize("command", ["bench", "parity"])
+def test_cli_bench_parity_unreachable_api(
+    command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import httpx
+
+    from paperpilot.serving import bench, parity
+
+    def unreachable(*args: object, **kwargs: object) -> None:
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(bench, "run_bench", unreachable)
+    monkeypatch.setattr(parity, "run_parity", unreachable)
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: Settings(_env_file=None))
+    result = CliRunner().invoke(serving_cli.serve_app, [command, "--profile", "x"])
+    assert result.exit_code == 1, result.output
+    assert "cannot reach the API" in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_cli_bundle_not_a_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    from paperpilot.serving import bundle
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise NotADirectoryError("build/serving is a file")
+
+    monkeypatch.setattr(bundle, "run_bundle", broken)
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: Settings(_env_file=None))
+    result = CliRunner().invoke(serving_cli.serve_app, ["bundle"])
+    assert result.exit_code == 1
+    assert "bundle failed: build/serving is a file" in result.output
+    assert isinstance(result.exception, SystemExit)
+
+
+def test_cli_bundle_help_mentions_index_size() -> None:
+    result = CliRunner().invoke(serving_cli.serve_app, ["bundle", "--help"])
+    assert "--with-index" in result.output and "1.1 GB" in result.output

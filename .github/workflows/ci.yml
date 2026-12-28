@@ -30,7 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       IMAGE: paperpilot-api:dev
-      MAX_BYTES: "2500000000"  # fail above 2.5 GB; the C1 target (2.0 GB) is reported
+      MAX_BYTES: "2000000000"  # C1: fail above 2.0 GB
+      HEALTH_MAX_S: "15"  # C1: /health within 15 s of the api container's start
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -50,14 +51,13 @@ jobs:
           # Uncompressed size of the image filesystem; the same on every image store.
           size=$(docker run --rm --user 0 --entrypoint du "$IMAGE" -sxb / | cut -f1)
           gb=$(awk "BEGIN {printf \"%.2f\", $size / 1e9}")
-          target=$(awk "BEGIN {print ($size <= 2.0e9) ? \"met\" : \"MISSED\"}")
           {
             echo "### API image"
-            echo "- size: **${gb} GB** ($size bytes); C1 target 2.0 GB: $target; hard limit 2.5 GB"
+            echo "- size: **${gb} GB** ($size bytes); C1 limit 2.0 GB"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "image size: $gb GB"
           if [ "$size" -gt "$MAX_BYTES" ]; then
-            echo "::error::image is ${gb} GB, above the 2.5 GB limit"
+            echo "::error::image is ${gb} GB, above the 2.0 GB limit (C1)"
             exit 1
           fi
       - name: Imports and non-root user
@@ -77,15 +77,25 @@ jobs:
         run: |
           mkdir -p "$PAPERPILOT_BUNDLE_DIR"
           docker compose up -d --no-build
-          start=$(date +%s)
-          for _ in $(seq 60); do
+          # Elapsed time from the api container's start (not from `up`, which first waits for
+          # Qdrant to be healthy) to the first 200 from /health.
+          started=$(docker inspect -f '{{.State.StartedAt}}' "$(docker compose ps -q api)")
+          start=$(date -d "$started" +%s.%N)
+          code=000
+          for _ in $(seq 120); do
             code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health || true)
             [ "$code" = "200" ] && break
-            sleep 1
+            sleep 0.5
           done
-          echo "/health: $code after $(( $(date +%s) - start )) s"
-          echo "- compose /health: $code after $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+          elapsed=$(awk "BEGIN {printf \"%.1f\", $(date +%s.%N) - $start}")
+          echo "/health: $code after $elapsed s from container start"
+          echo "- compose /health: $code after ${elapsed} s (C1 limit ${HEALTH_MAX_S} s)" \
+            >> "$GITHUB_STEP_SUMMARY"
           test "$code" = "200"
+          if awk "BEGIN {exit !($elapsed > $HEALTH_MAX_S)}"; then
+            echo "::error::/health answered after ${elapsed} s, above ${HEALTH_MAX_S} s (C1)"
+            exit 1
+          fi
           ready=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/ready)
           echo "/ready: $ready (expected 503: no models in the bundle)"
           test "$ready" = "503"

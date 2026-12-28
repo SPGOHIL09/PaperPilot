@@ -84,3 +84,33 @@ def test_compose_services_are_local_and_locked_down(compose: dict[str, Any]) -> 
     assert env["PAPERPILOT_QDRANT_LOCATION"] == "http://qdrant:6333"
     for secret in ("PAPERPILOT_SERVE_API_KEY", "PAPERPILOT_LLM_API_KEY"):
         assert env[secret] is None  # passed through from the host, never a default
+
+
+def test_runtime_image_sets_git_commit() -> None:
+    text = DOCKERFILE.read_text()
+    runtime = text[text.index("AS runtime") :]
+    assert "ARG GIT_COMMIT" in runtime
+    assert "GIT_COMMIT=${GIT_COMMIT}" in " ".join(_instructions(runtime))
+
+
+def test_compose_llm_api_base_default_only_when_unset(compose: dict[str, Any]) -> None:
+    base = compose["services"]["api"]["environment"]["PAPERPILOT_LLM_API_BASE"]
+    assert base.startswith("${PAPERPILOT_LLM_API_BASE-") and ":-" not in base
+
+
+def test_compose_documents_seeding_from_a_bundle() -> None:
+    header = COMPOSE.read_text().split("\nname:", 1)[0]
+    assert "push-index --from /seed/qdrant" in header
+    assert "--with-index" in header
+
+
+def test_dockerignore_excludes_env_variants_and_dvc_local_config() -> None:
+    entries = {line.strip() for line in DOCKERIGNORE.read_text().splitlines()}
+    assert {".env.*", ".dvc/config.local"} <= entries
+
+
+def test_ci_docker_job_enforces_c1() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert 'MAX_BYTES: "2000000000"' in ci
+    assert 'HEALTH_MAX_S: "15"' in ci
+    assert "State.StartedAt" in ci  # measured from the container's start

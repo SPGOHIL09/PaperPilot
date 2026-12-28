@@ -3,10 +3,23 @@
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Optional fields where an empty value (`PAPERPILOT_X=` in .env or compose) means "not set".
+OPTIONAL_FIELDS = (
+    "qdrant_api_key",
+    "llm_api_base",
+    "llm_api_key",
+    "judge_api_key",
+    "llm_mock_response",
+    "serve_api_key",
+    "serve_bundle_url",
+    "serve_expected_embedder_digest",
+    "serve_expected_reranker_digest",
+)
 
 
 class Settings(BaseSettings):
@@ -141,6 +154,25 @@ class Settings(BaseSettings):
     # MLOps
     mlflow_tracking_uri: str = "sqlite:///mlflow.db"
     device: str = "auto"  # auto | cuda | mps | cpu
+
+    @field_validator(*OPTIONAL_FIELDS, mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        """An empty (or blank) string is None, so `PAPERPILOT_X=` behaves as unset."""
+        if isinstance(value, str | SecretStr):
+            text = value.get_secret_value() if isinstance(value, SecretStr) else value
+            if not text.strip():
+                return None
+        return value
+
+    @field_validator("serve_log_dir", mode="before")
+    @classmethod
+    def _empty_is_default(cls, value: Any, info: ValidationInfo) -> Any:
+        """An empty `PAPERPILOT_SERVE_LOG_DIR=` keeps the default log folder."""
+        if isinstance(value, str) and not value.strip():
+            assert info.field_name is not None
+            return cls.model_fields[info.field_name].default
+        return value
 
     @property
     def raw_dir(self) -> Path:
