@@ -8,7 +8,9 @@ bundle bullets (marked as added later). Everything after the Protocol was writte
 commit that added this file, so later edits do not move it).
 
 **Status: done on this branch.** One number is still open: the CI amd64 image size (C1), which
-exists only after the PR's CI run.
+exists only after the PR's CI run. The reranked MPS benchmark file was rerun on the final code
+(commit `528287a`); the other metrics files were written earlier and say
+`app_git_commit: "unknown"` (see Results).
 
 ## Goal
 
@@ -116,10 +118,13 @@ Run at startup; with `serve_strict` set, a failed guard stops the service instea
 
 > *Clarification added after the runs; the text above is unchanged.* "a Qdrant snapshot or a push
 > source" and "needs only the repo, the bundle and an LLM endpoint" were looser than what F1
-> showed. The bundle holds **no vectors** (`bundle.json` records `qdrant.included: false`), so
-> another computer also needs the index vectors: by running `serve push-index` against an embedded
-> index, or from a Qdrant snapshot. Part 7 has no command that creates or restores a snapshot. See
-> F1 in the Results.
+> showed. The default bundle holds **no vectors** (`bundle.json` records `qdrant.included: false`),
+> so F1 as run pushed them with `serve push-index` from this Mac's embedded index. Part 7 has no
+> command that creates or restores a Qdrant snapshot. Added afterwards: the opt-in
+> `serve bundle --with-index` (about 1.1 GB) ships the embedded index folder `data/index/qdrant`
+> plus `data/index/manifest.json`, and `serve push-index --from <bundle>/data/index/qdrant` seeds a
+> Qdrant server from it, so a clean machine can seed itself; `compose.yaml` documents the recipe.
+> That exact path is unit-tested but was not run against Docker. See F1 in the Results.
 
 ### Thresholds (set now; val only, the test split is never touched)
 
@@ -198,17 +203,19 @@ recorded as `protocol_commit` in `metrics/serving/*.json`.
   `metrics/serving/parity-native-mps-server-hnsw-default.json`, and the fix is a deviation, not a
   clean pass.
 - Latency on this Mac: `/v1/search` against a Qdrant server takes a p95 of **16.0 ms** (limit
-  100 ms; embedded Qdrant: 148 ms). With `ft-minilm` the p95 is 230.6 ms on MPS (limit 350 ms) and
-  976 ms on CPU. **One latency limit was missed twice:** streamed answers reach the first token at a
-  p95 of **5,953 ms against 2,500 ms** (p50 4,829 ms), and the CPU container's search p95 is
+  100 ms; embedded Qdrant, a different code path: 148 ms). With `ft-minilm` the p95 is 209.0 ms on MPS (limit 350 ms) and
+  976 ms on CPU. **Two latency limits were missed:** streamed answers reach the first token at a
+  p95 of **6,261 ms against 2,500 ms** (p50 5,150 ms), and the CPU container's search p95 is
   158 ms against 100 ms. The first is most likely the 7B model reading its prompt in Ollama (the
-  search part is about a quarter of a second); neither miss blocks the PR under the protocol, and
-  both are reported as misses.
+  search part is about 0.2 s); neither miss blocks the PR under the protocol, and both are
+  reported as misses.
 - It runs in a **non-root, CPU-only container** (1.58 GB arm64, 1.68 GB amd64 under emulation,
   against 2.0 GB) next to a Qdrant server under Docker Compose. A **fresh-machine test** (a clean
   clone, a verified 354 MB private bundle, Compose, vectors pushed, Ollama on the host) ended in a
-  streamed, cited answer. Honest limit: it was the same Mac, and the vectors came from this Mac's
-  embedded index because the bundle carries none.
+  streamed, cited answer. Honest limit: it was the same Mac, and the vectors were pushed from this
+  Mac's embedded index because the default bundle carries none. A later option,
+  `serve bundle --with-index`, lets a clean machine seed itself; it is unit-tested but was not run
+  against Docker.
 - The default retriever stays `base` and the default reranker `none` until Part 8. Candidates are
   switched on only through the environment and are labelled `candidate` in every response.
 
@@ -219,7 +226,7 @@ recorded as `protocol_commit` in `metrics/serving/*.json`.
 | `src/paperpilot/serving/` | the API, its logic, startup guards, Qdrant push, bundle, benchmark, parity and smoke tools, and the static UI (`ui/`) |
 | `docker/api.Dockerfile`, `compose.yaml`, `.github/workflows/ci.yml` (job `docker`) | the CPU-only non-root image, the Qdrant + API stack, and the CI job that builds the amd64 image and checks it |
 | `tests/test_serving_*.py`, `tests/fixtures/openapi_v1.json` | unit and `TestClient` tests, and the OpenAPI snapshot that protects the contract (no network, no GPU) |
-| `metrics/serving/parity-<profile>.json` | the parity checks: `native-mps-embedded` (P1), `native-mps-server` (P2, passing run), `native-mps-server-hnsw-default` (P2, the first run that failed, kept on purpose), `native-mps-server-rerank` (P3) |
+| `metrics/serving/parity-<profile>.json` | the parity checks: `native-mps-embedded` (P1), `native-mps-server` (P2, passing run), `native-mps-server-rerank` (P3). `parity-native-mps-server-hnsw-default.json` is not a profile: it is a hand-renamed copy of the failed first P2 run (its `profile` field still says `native-mps-server`), kept on purpose |
 | `metrics/serving/bench-<profile>.json` | the latency runs: `native-mps-embedded`, `native-mps-server`, `native-mps-server-rerank` (stream), `native-cpu-server-rerank`, `docker-cpu-server` |
 | MLflow experiment `serving` | one run per parity or benchmark invocation, with the protocol commit and the served model digests as tags (local store, not committed) |
 | `build/serving/` (git-ignored, private) | the bundle: models, BM25 index, paper catalog, `bundle.json` with a sha256 per file |
@@ -233,8 +240,10 @@ uv run --extra ml paperpilot serve check          # load the service as the API 
 uv run --extra ml paperpilot serve api            # http://127.0.0.1:8000 : UI at /, Swagger at /docs
 uv run paperpilot serve smoke                     # health, ready, models, search, a streamed cited answer (--no-llm skips it)
 uv run paperpilot serve openapi > openapi.json    # the contract; nothing is loaded
-uv run paperpilot serve push-index --to http://127.0.0.1:6333 [--force]   # copy the vectors into a Qdrant server
-uv run paperpilot serve bundle --reranker ft-minilm --archive              # build the private bundle (+ .tar and .sha256)
+uv run paperpilot serve push-index --to http://127.0.0.1:6333 [--force]   # copy the vectors from this machine's embedded index into a Qdrant server
+uv run paperpilot serve push-index --from build/serving/data/index/qdrant --to http://127.0.0.1:6333   # same, from a fetched bundle made with --with-index
+uv run paperpilot serve bundle --reranker ft-minilm --archive              # build the private bundle (+ .tar and .sha256), no vectors (354 MB)
+uv run paperpilot serve bundle --reranker ft-minilm --with-index --archive # also ship data/index/qdrant + data/index/manifest.json (about 1.1 GB)
 uv run paperpilot serve fetch <path | file:// | https://...>               # verify every sha256, install in build/serving
 uv run --extra ml paperpilot serve parity --profile native-mps-server      # P1/P2/P3 against the committed rankings (val only)
 uv run paperpilot serve bench --profile native-mps-server --endpoint search --n 200   # latency (also stream, ask)
@@ -291,7 +300,9 @@ A CPU run of P3 (reported only in the protocol) was not made.
 offline ranking exactly, and does. (2) A Qdrant *server* builds an HNSW graph, an approximate
 index, and with Qdrant's defaults it returned a different top-5 *set* for 31 of 868 QASPER
 questions. About 6 of the 868 lost their hit (446 hits became 440). (3) The result was written to
-`parity-native-mps-server-hnsw-default.json` and the check was marked `fail`. (4) The collection
+`parity-native-mps-server-hnsw-default.json` (a hand-renamed copy of that run's
+`parity-native-mps-server.json`, whose `profile` field still says `native-mps-server`) and the
+check was marked `fail`. (4) The collection
 was rebuilt with a larger graph, `m=32` and `ef_construct=512` (constants `HNSW_M` and
 `HNSW_EF_CONSTRUCT` in `serving/qdrant.py`; the search-time effort defaults to `ef_construct`,
 which is why a bigger build also searches harder), pushed with `--force` (about 3 minutes), and
@@ -304,7 +315,7 @@ Read it with these qualifiers:
 - Two knobs changed at once (`m` and `ef_construct`), and the search effort followed
   `ef_construct`, so I cannot say which one mattered.
 - Why the default graph misses is my reading, not something I tested: the chunks of one paper
-  (about 27 per paper) sit close together, so the fifth and sixth results of a question are often a
+  (about 87 per paper on average, `metrics/chunk.json`) sit close together, so the fifth and sixth results of a question are often a
   near tie, and an approximate search that skips one true neighbour changes the top-5 set.
 - Parity is checked on the dense mode only (the reranker check uses the same dense stage 1), on
   val questions that Part 5 and 6 used for selection. It is a parity check, **not a held-out
@@ -317,28 +328,27 @@ Read it with these qualifiers:
 | L1 | `/v1/search`, dense, Qdrant server, MPS, c=1, n=200 | p50 15.0 ms, **p95 16.0 ms** | 100 ms | **pass** |
 | L1, alongside | same, embedded Qdrant | p50 144.6 ms, p95 148.3 ms | report | report-only |
 | L1, container | same, `docker-cpu-server` (embedding on CPU in the OrbStack VM, no reranker) | p50 87.3 ms, **p95 158.5 ms** (max 328.6) | 100 ms | **miss** |
-| L2 | `/v1/search` + `ft-minilm`, MPS | p95 **230.6 ms** (*) | 350 ms | pass |
+| L2 | `/v1/search` + `ft-minilm`, MPS | p50 200.2 ms, p95 **209.0 ms** | 350 ms | **pass** |
 | L2, CPU | same, `PAPERPILOT_DEVICE=cpu` (native, proxy for the container) | p50 893.4 ms, p95 976.4 ms | flag above 1,000 ms | not flagged, just under |
-| L3 | `/v1/ask/stream`, warm local Ollama `qwen2.5:7b`, `ft-minilm`, n=50 | time to first token p50 4,829 ms, **p95 5,953 ms**; total p50 6,418 ms, p95 8,200 ms; 50 of 50 ok, 0 cached | TTFT p95 2,500 ms | **miss** |
-| L4 | time to ready (sum of the service's own startup steps) | 17.6 s embedded; 20.4 s server; 6.3 s server + reranker; 10.9 s CPU + reranker; 8.1 s container (the retriever step, which loads the model, varies from 3.5 to 16.9 s between runs on the same Mac; the cause is not isolated) | report | report-only |
+| L3 | `/v1/ask/stream`, warm local Ollama `qwen2.5:7b`, `ft-minilm`, n=50 | time to first token p50 5,150 ms, **p95 6,261 ms**; total p50 6,725 ms, p95 8,619 ms; 50 of 50 ok, 0 cached | TTFT p95 2,500 ms | **miss** |
+| L4 | time to ready (sum of the service's own startup steps) | 17.6 s embedded; 20.4 s server; 8.5 s server + reranker; 10.9 s CPU + reranker; 8.1 s container (the retriever step, which loads the model, varies from 3.5 to 16.9 s between runs on the same Mac; the cause is not isolated) | report | report-only |
 | L5 | `/v1/search`, c=4 | see the table below | report | report-only |
 
-(*) The 230.6 ms (and the 5.1 requests/s below) is in the MLflow `serving` experiment, run
-`bench-native-mps-server-rerank-search`, but **not** in the committed
-`bench-native-mps-server-rerank.json`: that file holds only the later stream run. The file merge
-rule keeps an earlier run only if the served models (including the Ollama digest) are identical;
-the digest is absent in the same profile's parity file and present in the stream run, so the search
-run was most likely dropped by that rule (the code logs a warning; the metrics file does not say
-so). See Limits.
+**Which commit produced which file.** The reranked MPS file
+(`bench-native-mps-server-rerank.json`: L2, L3, L4 and the L5 row below) is a final rerun on commit
+`528287a` (after the review fixes) and holds the search and the stream runs together, with Ollama up
+throughout; its `app_git_commit` says so. The other metrics files (P1 to P3, the embedded and server
+base runs, the CPU run and the Docker run) were **not** rerun after the fixes; they were written
+before the code recorded its commit, so their `app_git_commit` is `"unknown"`.
 
-**L3, the one that matters to a user.** Retrieval plus reranking takes about a quarter of a second
-(the L2 figure), so almost all of the 4.8 s median wait is **after** the passages are chosen: the
+**L3, the one that matters to a user.** Retrieval plus reranking takes about 0.2 s
+(the L2 figure), so almost all of the 5.1 s median wait is **after** the passages are chosen: the
 prompt (five passages plus instructions, about 2k tokens by Part 4's estimate) goes to a 7B model
 in Ollama on the same Mac, and the model must read all of it before it can emit one token. That is
 my analysis; I did not time the prefill separately. What the design does about it: the `passages`
 event arrives before generation, so the UI shows the cited sources while the model is still
 reading. What would change it: a hosted or smaller LLM (a Part 9 question), or a shorter prompt;
-neither was tried. The limit was missed by 2.4 times at p95 and the cause is the generator, not
+neither was tried. The limit was missed by about 2.5 times at p95 and the cause is the generator, not
 the serving code. Under the protocol a latency miss is reported and analysed, and does not block the
 PR.
 
@@ -354,14 +364,18 @@ under the 100 ms limit meant for MPS; I report it as a miss.
 |---|---|---|---|---|
 | MPS, embedded Qdrant | 6.89 | 7.08 | 144.6 -> 559.7 ms | 593.2 ms |
 | MPS, Qdrant server | 66.4 | 71.7 | 15.0 -> 55.7 ms | 58.0 ms |
-| MPS, server + `ft-minilm` | not in the committed file | 5.1 (*) | not in the file | not in the file |
+| MPS, server + `ft-minilm` | 5.01 | 5.01 | 200.2 -> 796.4 ms | 830.5 ms |
 | CPU native, server + `ft-minilm` | 1.11 | 1.11 | 893.4 -> 3,539.9 ms | 4,007.5 ms |
 | container (CPU), server | 10.10 | 7.97 | 87.3 -> 428.2 ms | 971.2 ms |
 
-Four clients do **not** do four times the work: throughput is flat and each request waits about
-four times as long. That is by design and it is the retrieval lock: query encoding, search and
-reranking share one model each, so they run one at a time (Little's law checks out: 4 requests in
-flight = 71.7 per second x 55.4 ms mean). More clients only lengthen the queue, which is why
+Four clients do **not** do four times the work: throughput stays flat (66.4 to 71.7 requests/s),
+which is what serialised work looks like, and each request waits about four times as long. The
+retrieval lock is the designed serialisation point: query encoding, search and reranking share one
+model each, so they run one at a time. Two cautions. Little's law (71.7 per second x 55.4 ms mean =
+about 4 in flight) only confirms that the numbers are consistent with 4 closed-loop clients; with 4
+client threads the count is 4 by construction, so it does not prove the lock is the cause. And one
+MPS device would serialise the work too; I did not run a version without the lock. More clients
+only lengthen the queue, which is why
 generation is limited separately and returns 429 instead of waiting (see the concurrency model in
 the Protocol). The container's rate even drops from 10.1 to 8.0 requests/s at c=4, which I did not
 explain (CPU contention between threads is a guess).
@@ -371,36 +385,41 @@ explain (CPU contention between threads is a guess).
 | ID | Check | Result | Status |
 |---|---|---|---|
 | C1, local | image size (uncompressed filesystem), non-root, `/health` with an empty bundle | **1.58 GB** (arm64), **1.68 GB** (amd64, emulated); uid 10001 verified; `/health` 200 in about 1 s | under 2.0 GB, pass locally |
-| C1, CI amd64 | the PR's `docker` job | **pending**: exists only after the PR's CI run | open |
-| C2 | `paperpilot serve smoke` natively (with the reranker) and in the container | all checks pass, including a streamed answer whose citations resolve to the streamed passages | pass |
-| F1 | clean `git clone`, the bundle fetched with `serve fetch`, Compose, `serve push-index`, host Ollama, a streamed cited answer | passes: smoke OK incl. the streamed cited answer; container non-root; UI page served | pass, with the limit below |
+| C1, CI amd64 | the PR's `docker` job (fails above 2.0 GB; asserts `/health` within 15 s of the API container start) | **pending**: exists only after the PR's CI run | open |
+| C2 | `paperpilot serve smoke` natively (with the reranker) and in the container | all checks pass, including a streamed answer whose citations resolve to the streamed passages | native and local container: pass; the CI compose smoke (part of the protocol's C2) is pending the PR run, and CI itself only checks `/health`, `/ready` 503 and `docker compose config` |
+| F1 | clean `git clone`, the bundle fetched with `serve fetch`, Compose, `serve push-index`, host Ollama, a streamed cited answer | smoke OK incl. the streamed cited answer; container non-root; UI page served | reached a streamed, cited answer, **with a deviation**: the vectors came from this Mac's embedded index, not the bundle (same Mac) |
 
 Details worth knowing:
 - The bundle is 354 MB: `ft-minilm`, the `bge-small` Hugging Face snapshot, the BM25 index and the
   paper catalog. `serve fetch` verified every file's sha256 (and the model-weights digests) before
   installing. Compose ran Qdrant `v1.20.4` and the API; the vectors were pushed once with
   `serve push-index`.
-- **The honest limit of F1:** it ran on the same Mac, and the vectors came from this Mac's embedded
-  index, because the bundle holds no vectors. A different physical machine needs the index vectors
-  or a Qdrant snapshot; Part 7 builds no snapshot tooling. That is future work.
-- **CI's size check is looser than the protocol.** The `docker` job fails only above 2.5 GB and
-  merely reports whether the 2.0 GB target is met, in the job summary. The protocol criterion is
-  2.0 GB, so read the summary line, not the green tick. The job also checks the non-root uid,
-  `docker compose config`, and that `/health` answers 200 and `/ready` answers 503 with an empty
-  bundle and `serve_strict` off. (The full `serve smoke` is run locally, not in CI.)
+- **The honest limit of F1:** it ran on the same Mac, and F1 as run pushed the vectors from this
+  Mac's embedded index, because the default bundle holds no vectors. Afterwards the opt-in
+  `serve bundle --with-index` (about 1.1 GB: `data/index/qdrant` plus `data/index/manifest.json`)
+  and `serve push-index --from <bundle>/data/index/qdrant` were added, so a clean machine can seed
+  itself; the `compose.yaml` header documents the recipe
+  (`docker compose run --rm --user "$(id -u):$(id -g)" -v "$PWD/build/serving/data/index:/seed" api paperpilot serve push-index --from /seed/qdrant`,
+  then `docker compose restart api`). That exact path is covered by unit tests but was **not run
+  against Docker**, and there is still no Qdrant snapshot tooling.
+- **CI's size check matches the protocol.** The `docker` job fails above 2.0 GB (C1), checks the
+  non-root uid and `docker compose config`, asserts that `/health` answers within 15 s of the API
+  container start, and that `/ready` answers 503 with an empty bundle and `serve_strict` off. (The
+  full `serve smoke` is run locally, not in CI.)
 
 ### Scorecard
 
 | ID | Verdict |
 |---|---|
 | P1, P3 | pass |
-| P2 | failed first; passes after a disclosed post-hoc fix |
+| P2 | failed first; passes after a disclosed post-hoc fix (HNSW `m=32`, `ef_construct=512`, tuned on the same val queries that produced the failure) |
 | L1 | pass on MPS; embedded reported; **container miss (158 ms)** |
-| L2 | pass on MPS (230.6 ms, from MLflow); CPU 976 ms, not flagged |
-| L3 | **miss** (5,953 ms against 2,500 ms) |
+| L2 | pass on MPS (209.0 ms); CPU 976 ms, not flagged |
+| L3 | **miss** (6,261 ms against 2,500 ms) |
 | L4, L5 | reported |
 | C1 | local pass; CI number pending |
-| C2, F1 | pass (F1 on the same Mac) |
+| C2 | native smoke and a local container smoke pass; the CI compose smoke is pending (PR run) |
+| F1 | reached a streamed, cited answer, with a deviation: the vectors came from this Mac's embedded index, not the bundle (same Mac) |
 
 ## Limits (what this does not show)
 
@@ -421,10 +440,18 @@ Details worth knowing:
   not probe Qdrant or the LLM on each call. By the code, with Qdrant down `/health` and `/ready`
   stay 200 and searches fail through the catch-all handler as `internal_error` (500); I did not
   trigger it. The Compose health check inherits this.
-- **L2 and L5 for the reranked MPS profile are not in a committed file** (see the note under the
-  latency table), and no client-polled time to ready was recorded (`time_to_ready_s` is `null` in
-  every file; L4 is the sum of the service's own startup steps, and the container figure excludes
+- **Most metrics files predate the commit stamp.** Only the reranked MPS file is a rerun on the
+  final code (`528287a`); the others say `app_git_commit: "unknown"` (see the note under the latency
+  table). No client-polled time to ready was recorded either (`time_to_ready_s` is `null` in every
+  file; L4 is the sum of the service's own startup steps, and the container figure excludes
   container start).
+- **`/health` answers only after loading finishes**, so it is a "the process is up and loaded"
+  signal, not an early liveness probe during a slow startup.
+- **Bundle integrity is self-attested.** The sha256 values in `bundle.json` and the `.sha256` file
+  come from the same source as the files, so they catch corruption and partial downloads, not a
+  malicious source; there is no signature.
+- **Images are pinned by tag, not digest** (`python:3.12.16-slim-bookworm`, uv 0.13.10), so a
+  re-tagged upstream image could change a rebuild.
 - **Embedded Qdrant locks its folder**, so CLI `search` and `ask` fail while the API runs in
   embedded mode. The embedded base index has no manifest (Part 5's note; the embedded profile's
   `chunks_digest` is null), so there the vector self-check is the only startup guard on the index.
@@ -448,18 +475,19 @@ Details worth knowing:
 |---|---|---|
 | One service that calls the existing `Retriever`, `RerankingSearcher` and `RagPipeline` | The API cannot drift from what the evals measured; parity (P1-P3) tests exactly that | A separate "serving" implementation of search or the prompt (two codes to keep equal) |
 | Parity tests against committed rankings, with thresholds fixed in advance | A refactor or a different index could change answers silently; a number says whether it did | Eyeballing a few queries; tolerance chosen after the run |
-| Server HNSW built with `m=32`, `ef_construct=512` (constants in `qdrant.py`) | Qdrant's defaults missed P2 (96.43%); the larger graph gave 100% at about 3 minutes of build time | Keeping the defaults and relaxing the threshold (moves the goalposts); forcing exact search on the server (not tried; the embedded brute-force index measured 148 ms p95 against 16 ms) |
+| Server HNSW built with `m=32`, `ef_construct=512` (constants in `qdrant.py`) | Qdrant's defaults missed P2 (96.43%); the larger graph gave 100% at about 3 minutes of build time | Keeping the defaults and relaxing the threshold (moves the goalposts); forcing exact search on the server (`exact=true`; not measured, so I cannot say what it would cost; the 148 ms embedded figure is a different code path, see 13.5) |
 | One uvicorn worker, one lock around retrieval, a non-blocking semaphore around generation (default 2 slots) that fails with 429 `busy` | The models and locks live in one process; a bounded slot count protects the LLM and gives callers an immediate, typed answer instead of an unbounded queue | Several workers (each would load its own models; my reasoning, not tested); queueing generation without a bound |
 | `/v1` prefix, pydantic schemas, typed errors with a code and the request id, and an OpenAPI **snapshot test** | Clients can rely on machine-readable codes; changing the contract must be a visible diff in `tests/fixtures/openapi_v1.json` | Free-form error strings; an unversioned path |
 | Server-sent events over **POST** (`fastapi.sse`), with a small fetch-based parser in `sse.js` | Tokens reach the user as the LLM writes them; the browser's `EventSource` supports only GET, so the page reads the response stream itself | WebSockets (a heavier protocol for one-way output; not tried); waiting for the whole answer |
 | Validate the request in a dependency before the stream opens; later failures are `error` events | A bad paper or mode still gets a real 404/422 status; after the first byte the status is already 200 | Sending every failure as an event |
 | Send the `passages` event before generation | The UI can show sources during the 4 to 6 s the model reads its prompt; passages are the same context the LLM gets | Sending them with the answer |
 | Retry the LLM only before the first token | Once text reached the user a retry would repeat it | Retrying mid-stream |
-| Liveness `/health` never touches models; readiness `/ready` reports the startup guards. The image `HEALTHCHECK` uses `/health`; Compose uses `/ready` | A slow model load must not get the process restarted, but traffic should wait for ready | One endpoint for both |
+| Liveness `/health` never touches models; readiness `/ready` reports the startup guards. The image `HEALTHCHECK` uses `/health`; Compose uses `/ready` | A request must not depend on a model call to say the process is alive, but traffic should wait for ready. Known gap: `/health` itself answers only after loading finishes, so it is not an early probe during a slow startup | One endpoint for both |
 | Startup guards (manifest, vector self-check, expected digests) with `serve_strict` on by default | A wrong model or index returns plausible garbage with no error (12.4); refusing to start is cheaper | Logging a warning and serving anyway (still available with `serve_strict=false`, then `/ready` says 503) |
 | `serve push-index` **copies** the stored vectors (no re-embedding) and writes the manifest only after the count and 32 sampled points are verified | Same vectors as the offline index, so parity is about search, not about embedding; a missing manifest marks an unfinished push | Re-embedding 232k chunks in the container; trusting the copy without a check |
-| The private bundle (`bundle.json`, sha256 per file, safe tar extraction, weights digests) and no vectors in it | Another computer verifies every byte before use; paper text keeps it private | Baking models into the image (size, licensing); a public bundle |
-| A CPU-only, multi-stage, non-root image from the locked dependencies, with CUDA wheels, mlflow, datasets and ingest-only parsers pruned and build-time assertions | The pruned image is 1.58 to 1.68 GB; the build fails if CUDA torch or a pruned package comes back | `uv sync` in the image (it would pull the `nvidia-*` wheels); running as root |
+| The private bundle (`bundle.json`, sha256 per file, safe tar extraction, weights digests); no vectors by default (354 MB), opt-in `--with-index` (about 1.1 GB, with `data/index/manifest.json`) read by `serve push-index --from` | Another computer verifies every byte before use; paper text keeps it private; most users already have or can rebuild the index, so the big part is optional | Baking models into the image (size, licensing); a public bundle; Qdrant snapshots (no tooling built); always shipping vectors (3x the size) |
+| Review fixes: paper-scoped questions give the model the suffixed query too (the answer-cache key follows it); the SSE stream is an async generator closed in a shielded scope, plus a request-scoped `stream_guard`, so a client disconnect releases the generation slot; one shared LLM rate limiter (`serve_llm_rpm`) for `/v1/ask` and the stream; `fetch` follows only https redirects (http only for localhost) and drops `Authorization` when the origin changes; a `RedactingFilter` on the uvicorn, LiteLLM and serving loggers; request ids must match `[A-Za-z0-9_-]{8,64}`; `/v1/papers` needs the key when one is set (`/v1/models`, `/health`, `/ready` stay open); an empty `PAPERPILOT_X=` counts as unset for the optional fields in `config.py` only (`qdrant_api_key`, `llm_api_base`, `llm_api_key`, `judge_api_key`, `llm_mock_response`, `serve_api_key`, `serve_bundle_url`, `serve_expected_embedder_digest`, `serve_expected_reranker_digest`; an empty `serve_log_dir` keeps its default), and the Compose LLM base default applies only when unset | Each closes a gap found in review (the first column lists them): scoped questions retrieved with one query and answered with another, an SSE stream that could outlive its client, two separate LLM rate budgets, a credential that could follow a redirect to another host, secrets in logs, unvalidated request ids, an open catalog endpoint, and an empty variable overriding a default | Leaving them as documented limits |
+| A CPU-only, multi-stage, non-root image from the locked dependencies, with CUDA wheels, mlflow, datasets and ingest-only parsers pruned and build-time assertions | The pruned image is 1.58 to 1.68 GB; the build asserts `torch.version.cuda is None` and fails if a `site-packages` entry name starts with `nvidia`, `triton`, `mlflow` or `cuda` (it does not check the other pruned packages such as datasets, accelerate or the ingest parsers) | `uv sync` in the image (it would pull the `nvidia-*` wheels); running as root |
 | Compose: ports on `127.0.0.1` only, bundle mounted read-only, read-only root filesystem, `cap_drop: ALL`, `no-new-privileges`, 3 GB memory limit, secrets passed through the shell | A small attack surface with no secret in the file | Publishing ports on all interfaces; baking keys into the image |
 | Host Ollama through `host.docker.internal` on a Mac | Docker cannot use Metal, so a containerised LLM would run on CPU | An Ollama container on the Mac (kept as an optional profile for Linux with an NVIDIA GPU) |
 | An in-process LRU answer cache, never `data/rag/llm_cache` | Serving must not write a DVC-tracked Part 4 output | Sharing the eval cache |
@@ -484,13 +512,14 @@ Three short explanations you need in your head:
   the index (exact scan against an HNSW graph), so the difference points at approximation.
 - **Why four clients are not faster.** Each request needs the embedding model, Qdrant and
   (optionally) the cross-encoder. These share one model object, so a lock lets one request use it
-  at a time. Throughput is then fixed by the work per request: 1 / 15 ms = 66 requests/s measured
+  at a time (by design; one MPS device would also serialise, and I did not test without the lock).
+  Throughput is then fixed by the work per request: 1 / 15 ms = 66 requests/s measured
   at c=1, 71.7 at c=4, and latency is queueing time on top. The semaphore on generation is the
   other half: there the work is slow (about 6 s), so waiting would pile up, and the service says
   429 at once.
 - **Time to first token is not total time.** In a stream the user sees text after the *first*
   token, so the number that matters is how long the model reads the prompt (prefill), not how long
-  it writes (decode). Here the median wait is 4.8 s of a 6.4 s answer: most of the time is
+  it writes (decode). Here the median wait is 5.1 s of a 6.7 s answer: most of the time is
   spent before anything appears, which is why showing the passages first is a real UX gain.
 
 ## How to explain it in an interview
@@ -501,7 +530,7 @@ page with clickable citations, and a CPU-only non-root container next to Qdrant 
 a verified private bundle so another machine can run it. The part I'd stress is verification.
 Before running anything I pre-registered parity and latency thresholds, then showed that the
 service returns the same rankings as my offline evals: the same top-10 order for 868 of 868
-questions with embedded Qdrant and 99.88% with the fine-tuned reranker. One check failed first:
+questions with embedded Qdrant and the same top-5 set for 99.88% with the fine-tuned reranker. One check failed first:
 Qdrant's default HNSW index gave 96.4% against a 98% bar. I fixed it with a larger graph, kept the
 failed run in the repo and called it a post-hoc deviation. And one latency target was missed:
 time to first token is about 6 seconds against 2.5, because a local 7B model reads the prompt;
@@ -525,34 +554,43 @@ I report that as a miss instead of moving the limit."
   changed together so I can't say which mattered. I kept the failing file in the repo.
 - *Why does approximate search differ from exact search?* HNSW walks a layered graph toward the
   query and can miss a true neighbour. A bigger graph (`m`) and more effort (`ef`) cost build time,
-  memory and latency but raise recall; here the exact scan was 148 ms p95 and HNSW 16 ms. The
-  chunks of one paper are near each other, so a top-5 set near its boundary is fragile (my
-  reading).
+  memory and latency but raise recall. I have no clean exact-versus-HNSW timing: the embedded
+  index (148 ms p95) is Python local-mode brute force in the same process and the server (16 ms) is
+  Rust over HTTP, both measured end to end including query encoding, and server-side `exact=true`
+  was not measured. The chunks of one paper (about 87 per paper) are near each other, so a top-5 set
+  near its boundary is fragile (my reading).
 - *Why SSE and not WebSockets?* Output is one-way text, SSE is plain HTTP, and FastAPI supports it
   (the response sets `X-Accel-Buffering: no` and a 15 s keep-alive comment so a proxy does not
   buffer or time it out). The catch: the browser's `EventSource` only does GET, and the question
   needs a POST body, so the page reads the response stream with `fetch` and a small parser.
-- *Your first-token time is 6 s. Why, and what would you do?* Search plus rerank is about 0.25 s;
+- *Your first-token time is 6 s. Why, and what would you do?* Search plus rerank is about 0.2 s;
   the rest is the 7B model in Ollama reading a roughly 2k-token prompt (analysis, not separately
   timed). The page shows the passages first. To fix it: a smaller or hosted model, a shorter
   prompt, or a faster prefill; I'd measure the prefill first.
 - *Liveness against readiness?* Liveness says the process answers and must never depend on models,
   or a slow load would get it killed. Readiness says it can serve: here, that the guards passed at
-  startup. The image health check is liveness; Compose waits on readiness. A limit I know: my
+  startup. The image health check is liveness; the Compose health check of the API uses readiness. A limit I know: my
   readiness is a startup state, not a live probe of Qdrant.
 - *How do you protect the service from overload?* A bounded semaphore around generation with a
   non-blocking acquire, so the 3rd concurrent answer gets 429 `busy` immediately; a lock around
   retrieval because the models are shared. I did not add a retry-after header or per-client limits.
-- *Why is throughput flat at 4 clients?* The retrieval lock serialises the model, so requests/s
-  stays about 70 and latency grows about 4x (15 ms to 56 ms p50). That's expected with one worker.
+- *Why is throughput flat at 4 clients?* Requests/s stays about 70 and latency grows about 4x
+  (15 ms to 56 ms p50), which is what serialised work looks like. The retrieval lock is the
+  designed serialisation point, but one MPS device would serialise too and I did not run without the
+  lock, so I can't separate the two. Little's law only shows the numbers are consistent with 4
+  closed-loop clients, not why.
 - *What is in your image, and why is it small?* Locked dependencies exported from `uv.lock`, with
   the CUDA torch wheels swapped for the CPU wheel, mlflow, datasets and ingest parsers pruned, and
   torch's test and include folders removed; multi-stage so build tools stay out. 1.58 GB (arm64)
   and 1.68 GB (amd64, emulated) against a 2.0 GB target; the CI number is pending. The image runs
   as uid 10001; Compose adds a read-only filesystem and drops all capabilities.
 - *How does a new machine run it?* `serve fetch` the private bundle (every sha256 and weights
-  digest verified), `docker compose up`, push the index vectors, point at an LLM. I proved it on a
-  clean clone on the same Mac; the vectors came from my embedded index because the bundle has none.
+  digest verified), `docker compose up`, seed the vectors, point at an LLM. I proved it on a clean
+  clone on the same Mac, where the vectors were pushed from my embedded index because the default
+  bundle has none. Since then `serve bundle --with-index` (about 1.1 GB) ships the index folder and
+  `serve push-index --from <bundle>/data/index/qdrant` seeds Qdrant from it; that path is
+  unit-tested but I have not run it against Docker. Also be honest that the sha256 values come from
+  the same source as the files, so they catch corruption, not a malicious source.
 - *What stops a wrong model from serving garbage?* Startup guards: the index manifest must match
   the configured model, collection and dimension; 16 stored vectors are re-embedded and must have a
   cosine of at least 0.999 with the stored ones; optional expected digests. With `serve_strict` the
@@ -562,12 +600,20 @@ I report that as a miss instead of moving the limit."
   deployment (Part 9); a live readiness probe, Qdrant snapshots for the fresh-machine path, and
   logging the stage-1 score; traces and drift monitoring (Part 10).
 - *What would you do differently?* Put the index build settings in the protocol, record a
-  client-polled time to ready, and stop the benchmark merge from silently dropping an earlier run.
+  client-polled time to ready, rerun every metrics file on the final commit (only the reranked MPS
+  file was; the others say `app_git_commit: "unknown"`), pin images by digest, and sign the bundle.
+- *What did review change?* Paper-scoped questions now give the model the suffixed query too (as in
+  Part 4), not only the retriever; the SSE stream is an async generator closed explicitly on client
+  disconnect; there is one shared LLM rate limiter for `/v1/ask` and the stream; `serve fetch` drops
+  credentials on a cross-host redirect and refuses non-https ones; a log filter redacts secrets;
+  request ids must match `[A-Za-z0-9_-]{8,64}` or are replaced; `/v1/papers` needs the API key when
+  one is set; an empty environment value counts as unset; and the CI docker job fails at 2.0 GB.
 
 **Process lessons.** Pre-register the thresholds; a miss then means something and the fix has to
 be disclosed as a deviation. Test the service against the offline results it claims to reproduce.
 Keep the failing run. Report a missed latency target with its likely cause. Check what your
-tooling keeps (here, a merge rule that dropped a run).
+tooling keeps: an earlier draft of this part had a latency run missing from its metrics file (a
+merge rule dropped it), and only a rerun on the final commit put both runs in one committed file.
 
 ## Go deeper: read, then try it
 
@@ -643,19 +689,22 @@ need no running service.
    its version of probes.
 4. **Typed errors (5 min, API running, no LLM).** Start `uv run --extra ml paperpilot serve api`,
    then `uv run python playground/part7_try_it.py errors`. Which cases give 422, which 404? Why does
-   the invalid request id come back replaced? Then stop Qdrant under Compose and see what `/health`
-   and `/ready` say while a search fails.
+   the invalid request id come back replaced? Then, against the Compose stack (or a native API
+   started with `PAPERPILOT_QDRANT_LOCATION=http://127.0.0.1:6333`; the plain native `serve api`
+   uses embedded Qdrant, so stopping Qdrant would change nothing), run `docker compose stop qdrant`
+   and see what `/health` and `/ready` say while a search fails.
 5. **Watch a stream (10 min, API and Ollama running).**
    `uv run python playground/part7_try_it.py stream` prints a clock next to each kind of event.
    How long until the passages, how long until the first token? Ask the same question twice: what
-   changes and why (`cached`)? Compare your first-token time with the 4.8 s median measured here.
+   changes and why (`cached`)? Compare your first-token time with the 5.1 s median measured here.
 6. **Trigger a 429 (10 min, API and Ollama running).** Restart the API with
    `PAPERPILOT_SERVE_MAX_CONCURRENT_ANSWERS=1`, then
    `uv run python playground/part7_try_it.py busy -n 6`. Count the 200s and the 429 `busy`. Read
    `ServingService._answer_slot` and say why the 429s come back immediately.
 7. **What the self-check catches (10 min, needs `--extra ml`).**
-   `uv run --extra ml python playground/part7_try_it.py skew` re-embeds 16 chunks after six small
-   changes (dropping the heading, a query prefix on a document, lower-casing, ...) and prints the
+   `uv run --extra ml python playground/part7_try_it.py skew` re-embeds 16 chunks after five small
+   changes (dropping the heading, a query prefix on a document, lower-casing, ...) plus an
+   unchanged control, and prints the
    minimum cosine against 0.999. Which changes would the guard catch? Would a threshold of 0.9
    have? Compare with `retriever.selfcheck.min_cos` in `GET /v1/models`.
 8. **Build and break the image (30 min, OrbStack).** `docker build -f docker/api.Dockerfile -t

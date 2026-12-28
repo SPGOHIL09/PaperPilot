@@ -302,8 +302,8 @@ Details in [02-chunk-index.md](parts/02-chunk-index.md#why-two-engines-qdrant--b
 server with its default HNSW settings returned a different top-5 set for 31 of them (96.43% the
 same, under the 98% bar) and lost 0.0069 Recall@5; exact (embedded) search reproduced the offline
 ranking for 868 of 868. A bigger graph (`m=32`, `ef_construct=512`) closed the gap, at about 3
-minutes of build time. The server answers in a p95 of 16 ms, the embedded brute-force scan in
-148 ms.
+minutes of build time. The server answers in a p95 of 16 ms and the embedded index in 148 ms, but
+that is not a clean exact-versus-HNSW timing (see 13.5).
 
 #### Go deeper
 - **Read:** Qdrant, [What is a vector database?](https://qdrant.tech/articles/what-is-a-vector-database/);
@@ -395,7 +395,7 @@ reranking the `base` dense top 50 raises Recall@5 on the 1,284 held-out QASPER t
 off-the-shelf `ms-minilm` alone gives +0.189 on test; the larger `bge-rr-base` is slower than the
 1.0 s limit and gains less. *Part 7 ✅ serves it* (`PAPERPILOT_RERANKER=ft-minilm`, labelled
 `candidate` in every response; the default stays `none`): the API's top-5 set equals the offline
-`ft-minilm` rows for 867 of 868 QASPER val questions (13.6), at a search p95 of 230.6 ms on MPS and
+`ft-minilm` rows for 867 of 868 QASPER val questions (13.6), at a search p95 of 209.0 ms on MPS and
 976 ms on CPU (13.4 and [07-serving.md](parts/07-serving.md#latency-and-footprint-a-miss-is-reported-not-hidden)).
 The number needs the qualifiers of 8.7: the off-the-shelf model alone
 is 53% of the val gain and 64% of the test gain (two thirds only when it reads the raw question
@@ -533,7 +533,7 @@ not run a random-negatives ablation.) So Part 6 trains on negatives that come fr
 for each QASPER-train query, the `base` model's top 50 over the training pool, filtered by Part 5's
 rules 1 to 4 (not a positive; not within one chunk of a positive; evidence coverage under 0.3; no
 verbatim short answer), then **7 sampled uniformly**, not the hardest 7. Result: 41% of the 13,174
-training negatives are from the query's own paper (papers have about 27 chunks), close to what the
+training negatives are from the query's own paper (papers have about 87 chunks on average, `metrics/chunk.json`), close to what the
 retriever hands over. Differences from Part 5: depth 50 (the inference depth) instead of 100, and
 the 0.95 x positive-score margin (rule 5) is **off**, because that rule would remove the closest
 candidates, which are exactly the ones the reranker must learn to rank (my reading of the
@@ -708,7 +708,7 @@ abstaining and guessing is the central design tension of grounded generation (se
 
 *Streamed in Part 7 ✅* (13.2): the API sends the retrieved passages first and then the answer
 token by token (server-sent events). On this Mac the first token of a `qwen2.5:7b` answer arrives
-at a p50 of 4.8 s and a p95 of 5.95 s (limit 2.5 s: missed), because the model reads the whole
+at a p50 of 5.1 s and a p95 of 6.26 s (limit 2.5 s: missed), because the model reads the whole
 prompt before it writes; the page shows the cited passages meanwhile. Citations `[n]` in the
 streamed answer are checked against the streamed passages (`invalid_citations`).
 
@@ -1567,9 +1567,11 @@ append-only and harmless to the baseline's entries, but it is still a write to a
 process (256 entries) instead of `data/rag/llm_cache`, its metrics go only to `metrics/serving/`,
 and the eval commands must never be pointed at the Qdrant server because they write DVC-tracked
 outputs. A lesson in the other direction: the benchmark's merge rule keeps an earlier run in a
-profile's file only when the served models are identical, and it silently dropped one run (the
-Ollama digest differed), so a result survives only in the MLflow log. A tool that merges results
-must say what it discarded, in the file.
+profile's file only when the served models are identical, and in an earlier draft it silently
+dropped a run (the Ollama digest differed), so that result survived only in the MLflow log. A
+final rerun on the last commit put the search and stream runs of that profile in one committed file
+(`metrics/serving/bench-native-mps-server-rerank.json`). A tool that merges results must say what
+it discards, in the file.
 
 #### Go deeper
 - **Read:** DVC, [`dvc metrics`](https://doc.dvc.org/command-reference/metrics) and
@@ -1729,10 +1731,12 @@ this section is the vocabulary of that step, each idea with PaperPilot's measure
 *Measured in Part 7 ✅:* parity with the offline rankings (13.6): same top-10 order for 868 of 868
 QASPER val questions with embedded Qdrant, 867 of 868 same top-5 set with the `ft-minilm` reranker,
 and a **failed** first check for the Qdrant server with default HNSW settings (96.43% against 98%,
-13.5), fixed after the fact and disclosed. Latency: search p95 16.0 ms (server), 230.6 ms with the
-reranker on MPS, 976 ms on CPU; streamed time to first token p95 **5.95 s against a 2.5 s limit
-(missed)**; container 1.58 GB (arm64) and 1.68 GB (amd64, emulated); a fresh-machine run from a
-verified bundle reached a streamed, cited answer.
+13.5), fixed after the fact and disclosed. Latency: search p95 16.0 ms (server), 209.0 ms with the
+reranker on MPS, 976 ms on CPU; streamed time to first token p95 **6.26 s against a 2.5 s limit
+(missed)**; container 1.58 GB (arm64) and 1.68 GB (amd64, emulated); a clean-clone run on the
+same Mac with a verified bundle reached a streamed, cited answer (a deviation: the vectors came from
+this Mac's embedded index, not the bundle). Only the reranked MPS benchmark file was rerun on
+the final commit (`528287a`); the other metrics files say `app_git_commit: "unknown"`.
 
 ### 13.1 API contracts, OpenAPI and a versioned `/v1`
 
@@ -1750,8 +1754,10 @@ with a **stable code** that callers branch on (`unauthorized` 401, `unknown_pape
 `validation_error`, `mode_unavailable` and `context_too_long` 422, `busy` and `llm_rate_limited`
 429, `internal_error` 500, `llm_bad_reply` 502, `llm_unavailable` and `not_ready` 503,
 `llm_timeout` 504); the message is for humans and can change. Every response carries an
-`X-Request-ID` (the caller's if it matches `[A-Za-z0-9._:-]{1,128}`, else a fresh one) that is also
-in the log line, so one request can be followed from the browser to the log. Request bodies are
+`X-Request-ID` (the caller's if it matches `[A-Za-z0-9_-]{8,64}`, else a fresh one, so a hostile
+header cannot reach the log) that is also in the log line, so one request can be followed from the
+browser to the log. If `serve_api_key` is set, every `/v1` endpoint except `/v1/models` needs it
+(`/v1/papers` included); `/health` and `/ready` stay open. Request bodies are
 strict (`extra="forbid"`: an unknown field is a 422, not silently ignored), queries are 1 to 1000
 characters and `k` at most 50. The one subtlety for streaming: a failure *after* the first byte
 cannot change the HTTP status any more, so the stream ends with an `error` event instead (13.2).
@@ -1781,15 +1787,17 @@ stream with `fetch` and a small parser (`ui/sse.js`). The events: `meta`, `passa
 sent **before** generation), `token`*, then `answer` (the full response with citations and timings)
 or `error`. The request is validated in a dependency first, so a bad paper or mode still gets a real
 404/422; the response also sets `Cache-Control: no-cache` and `X-Accel-Buffering: no` and sends a
-keep-alive every 15 s so proxies do not buffer or time it out. If the client disconnects, the
-generator is closed, which frees the generation slot (13.4).
+keep-alive every 15 s so proxies do not buffer or time it out. If the client disconnects, cleanup is
+explicit: the event source is an async generator that pulls the synchronous one in a threadpool and
+closes it in a shielded scope, and a request-scoped dependency (`stream_guard`) also closes it, which
+frees the generation slot (13.4).
 
 **Time to first token (TTFT)** is the wait until the first token appears; **total time** includes
 the writing. For a user watching a stream, TTFT is the felt latency. It is dominated by
 **prefill**: the model must read the whole prompt before it produces any output (here five passages
 plus instructions, about 2k tokens). Measured in Part 7 (50 QASPER questions, `qwen2.5:7b` in Ollama
-on the same Mac, `ft-minilm` on): TTFT p50 4.83 s, p95 **5.95 s** against a 2.5 s limit (**missed**);
-total p50 6.42 s, p95 8.20 s. Retrieval and reranking take about a quarter of a second, so the
+on the same Mac, `ft-minilm` on): TTFT p50 5.15 s, p95 **6.26 s** against a 2.5 s limit (**missed**);
+total p50 6.73 s, p95 8.62 s. Retrieval and reranking take about 0.2 s (L2 p50 200 ms), so the
 likely cause is the prefill in Ollama (analysis, not timed separately). The design answer is to send
 the passages first so the sources are on screen during the wait; the fix for the number is a smaller
 or hosted model or a shorter prompt (not tried).
@@ -1803,20 +1811,22 @@ or hosted model or a shorter prompt (not tried).
 - **Book:** *AI Engineering*, ch. 9 (inference optimization: time to first token, prefill and decode).
 - **Try it:** `uv run python playground/part7_try_it.py stream` prints a clock next to each kind of
   event. How long until the passages and until the first token? Ask the same question twice: what
-  changes and why? Then compare your first-token time with the 4.83 s median measured here.
+  changes and why? Then compare your first-token time with the 5.15 s median measured here.
 
 ### 13.3 Liveness versus readiness
 
 A **liveness** check asks "is the process running and answering?"; failing it means restart. A
 **readiness** check asks "can it serve a request now?"; failing it means keep traffic away, do not
 restart. Mixing them is a classic outage: if a slow model load fails liveness, the orchestrator
-kills the process in a loop and it never finishes loading. PaperPilot has `GET /health` (always 200,
-never touches the index, models or LLM) and `GET /ready` (200 when the models are loaded and the
+kills the process in a loop and it never finishes loading. PaperPilot has `GET /health` (always 200
+once the service answers; the handler never touches the index, models or LLM) and `GET /ready` (200 when the models are loaded and the
 startup guards passed, else 503 with the list of problems). The image's `HEALTHCHECK` uses
 `/health`; Compose uses `/ready` for the API (with a 120 s start period for CPU model loading), so
 the stack reports healthy only when it can answer. Honest limit: `/ready` reports the **startup**
 state. It does not probe Qdrant or the LLM on each call, so a dependency that dies later does not
-turn it red (a live probe would add a Qdrant round trip to every check).
+turn it red (a live probe would add a Qdrant round trip to every check). A second limit: `/health`
+itself answers only after loading finishes, so during a slow load nothing answers at all, which is
+weaker than a true early liveness probe.
 
 #### Go deeper (13.3)
 - **Read:** Kubernetes,
@@ -1844,13 +1854,19 @@ sync functions that FastAPI runs in a threadpool):
   instead of waiting. A cached answer skips the slot.
 - Provider rate limits come back as `429 llm_rate_limited`; the LLM client retries only **before**
   the first token (afterwards a retry would repeat text the user already saw) with jittered
-  backoff.
+  backoff. One shared rate limiter (`serve_llm_rpm`) covers both `/v1/ask` and the streaming client,
+  so the two paths cannot together exceed the provider budget.
 
 Measured (`/v1/search`, 200 questions): four clients do not do four times the work.
 Throughput is flat (66.4 requests/s at c=1, 71.7 at c=4 against a Qdrant server on MPS) and each
-request waits about four times as long (p50 15.0 ms becomes 55.7 ms), because the lock serialises
-the model. This is **Little's law**: requests in the system = throughput x latency (71.7 x 55.4 ms
-mean = about 4). With the reranker on CPU it is 1.11 requests/s at c=1 and 1.11 at c=4, p95 4.0 s.
+request waits about four times as long (p50 15.0 ms becomes 55.7 ms), which is what serialised
+work looks like. The retrieval lock is the designed serialisation point; one MPS device would
+serialise too, and a run without the lock was not made, so the lock is not proven to be the cause.
+**Little's law** says requests in the system = throughput x latency: 71.7 per second x 55.4 ms mean
+= about 4 in flight. With 4 closed-loop client threads the count is 4 by construction, so this only
+confirms the numbers are consistent; it does not explain them. With the reranker on MPS it is 5.01
+requests/s at c=1 and 5.01 at c=4 (p50 200 ms becomes 796 ms, p95 830 ms; mean 0.792 s, and
+5.01 x 0.792 s = about 4); on CPU 1.11 and 1.11, p95 4.0 s.
 Use percentiles, not means, to judge latency (8.5).
 
 #### Go deeper (13.4)
@@ -1888,7 +1904,10 @@ Recall@5 within 0.005):
 - `m=32`, `ef_construct=512` (search effort follows `ef_construct`), rebuilt in about 3 minutes:
   **100%**, Recall@5 identical. Passed, but as a **post-hoc fix** on the same questions, with two
   knobs changed at once.
-- Speed: p95 16.0 ms on the server against 148 ms for the embedded exact scan (232,670 chunks).
+- Speed: p95 16.0 ms on the server against 148 ms embedded (232,670 chunks). This is **not** a
+  clean exact-versus-HNSW comparison: embedded is Python local-mode brute force in the same process,
+  the server is Rust over HTTP, both are measured end to end including query encoding, and
+  server-side `exact=true` was not measured.
 
 The lessons: approximate search must be checked against exact search on your own data; the default
 parameters are not guaranteed to be good for your data (near-duplicate neighbours, such as the
@@ -1935,8 +1954,8 @@ Parts 5 and 6, so it is a parity check and **not a held-out claim**.
 - **Book:** *Designing Machine Learning Systems*, ch. 8 (distribution shifts and monitoring) and
   ch. 7.
 - **Try it:** `uv run --extra ml python playground/part7_try_it.py skew` re-embeds 16 chunks after
-  six small changes to the text (no heading, a query prefix on a document, lower-casing, ...) and
-  prints the lowest cosine to the stored vector. Which changes does a 0.999 threshold catch, and
+  five small changes to the text (no heading, a query prefix on a document, lower-casing, ...) plus
+  an unchanged control, and prints the lowest cosine to the stored vector. Which changes does a 0.999 threshold catch, and
   which would 0.9 let through? What would you add to a parity test to catch a skew that both sides
   share?
 
@@ -1983,7 +2002,8 @@ for pulls and for attack surface, and it is dominated by what you install. Part 
   `triton`) that a CPU container cannot use. The build installs the CPU wheel of the **same locked
   version** from PyTorch's CPU index and deletes `torch/test` and `torch/include` (about 180 MB).
 - **Pinned and checked.** The base image and uv are version-pinned; build-time assertions fail the
-  build if `torch.version.cuda` is not `None` or a pruned package is present.
+  build if `torch.version.cuda` is not `None` or if a `site-packages` entry name starts with
+  `nvidia`, `triton`, `mlflow` or `cuda` (the other pruned packages are not asserted).
 - **Non-root.** The process runs as uid 10001 (`app`, no login shell). Compose adds a read-only
   root filesystem, `cap_drop: ALL` and `no-new-privileges`.
 - **No data, models or secrets inside.** Models, BM25 and the catalog come from a bundle mounted
@@ -1991,7 +2011,10 @@ for pulls and for attack surface, and it is dominated by what you install. Part 
 
 Measured: 1.58 GB on arm64 and 1.68 GB on amd64 (emulated), uncompressed filesystem, against a
 2.0 GB target; `/health` answered 200 in about 1 s with an empty bundle. The CI amd64 number is
-pending the PR's run (and note the CI job fails only above 2.5 GB; it reports the 2.0 GB target).
+pending the PR's run; the CI job fails above 2.0 GB and asserts that `/health` answers within 15 s
+of the API container start. Honest limit: the base image and uv are pinned by **tag**
+(`python:3.12.16-slim-bookworm`, uv 0.13.10), not by digest, so a re-tagged upstream image could
+change a rebuild.
 
 #### Go deeper (13.8)
 - **Read:** Docker [multi-stage builds](https://docs.docker.com/build/building/multi-stage/) and
@@ -2022,7 +2045,13 @@ pending the PR's run (and note the CI job fails only above 2.5 GB; it reports th
   `curl`), and the API's own check is `/ready` (13.3). Start order alone is not readiness: a
   container that has started is not a service that is ready.
 - **Config.** Secrets and model choices are passed through from the shell (`PAPERPILOT_LLM_API_KEY`,
-  `PAPERPILOT_RERANKER`, ...) with no default in the file.
+  `PAPERPILOT_RERANKER`, ...) with no default in the file. The one default is the LLM base,
+  `${PAPERPILOT_LLM_API_BASE-http://host.docker.internal:11434}`: the `-` form applies it only when
+  the variable is **unset**, so an explicitly empty value is not silently replaced. (`Settings`
+  treats an empty `PAPERPILOT_X=` as unset only for its optional fields: `qdrant_api_key`,
+  `llm_api_base`, `llm_api_key`, `judge_api_key`, `llm_mock_response`, `serve_api_key`,
+  `serve_bundle_url` and the `serve_expected_*` digests; an empty `serve_log_dir` keeps its default.) The header of `compose.yaml` documents how to seed
+  Qdrant (13.10).
 
 #### Go deeper (13.9)
 - **Read:** Compose [startup order](https://docs.docker.com/compose/how-tos/startup-order/),
@@ -2054,12 +2083,21 @@ Hugging Face snapshot, the chosen rerankers, the BM25 index and the paper catalo
 with a `bundle.json` holding a sha256 and size for every file (`--archive` adds a `.tar` and a
 sidecar `.sha256`). `serve fetch` downloads or copies it, extracts it **safely** (no absolute paths,
 no `..`, no links), checks every file against `bundle.json`, refuses extra files, re-checks the
-model-weights digests and only then installs it. It is **private** because it contains arXiv paper
-text and models trained on it. It holds **no vectors**: a Qdrant server needs them pushed from an
-embedded index (`serve push-index`, a verified copy, no re-embedding) or restored from a snapshot
-(not built in Part 7). The fresh-machine test (a clean clone, the 354 MB bundle, Compose, pushed
-vectors, Ollama on the host) ended in a streamed, cited answer, with the honest limit that it ran
-on the same Mac and the vectors came from its embedded index.
+model-weights digests and only then installs it; a redirect to another host drops the
+`Authorization` header, and non-https redirects are refused (http only for localhost). It is
+**private** because it contains arXiv paper text and models trained on it.
+
+By default it holds **no vectors** (354 MB). A Qdrant server needs them seeded, in one of two
+ways. From this machine's embedded index: `serve push-index` (a verified copy, no re-embedding);
+that is what the fresh-machine test (F1) did, on the same Mac, so its limit is that the vectors
+came from the same machine. From the bundle itself: `serve bundle --with-index` (opt-in, about
+1.1 GB) also ships the embedded index folder `data/index/qdrant` and `data/index/manifest.json`,
+and `serve push-index --from <bundle>/data/index/qdrant` copies it into a Qdrant server (the
+`compose.yaml` header gives the `docker compose run ... paperpilot serve push-index --from /seed/qdrant`
+recipe, then `docker compose restart api`). The `--with-index` path is unit-tested but was not run
+against Docker. Qdrant snapshots (restore from a snapshot file) are not built. Two limits remain:
+the sha256 values are **self-attested** (they come from the same source as the files, so they catch
+corruption, not a malicious source), and there is no signature.
 
 #### Go deeper (13.10)
 - **Read:** The Twelve-Factor App, [Config](https://12factor.net/config); Hugging Face

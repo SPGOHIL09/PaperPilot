@@ -54,8 +54,8 @@ INDEX = Path("data/index/qdrant")
 INDEX_MANIFEST = INDEX.parent / retrievers.MANIFEST
 INDEX_SIZE = "~1.1 GB"  # the embedded base index of this project
 QDRANT_NOTE = (
-    "Qdrant vectors are not in the bundle: push them into a Qdrant server from the embedded "
-    "index or a snapshot with `paperpilot serve push-index`."
+    "Qdrant vectors are not in the bundle: push them into a Qdrant server from an embedded "
+    "index folder with `paperpilot serve push-index` (or rebuild the bundle with --with-index)."
 )
 QDRANT_INCLUDED_NOTE = (
     f"The embedded base index ({INDEX.as_posix()}, {INDEX_SIZE}) is in the bundle: push it into "
