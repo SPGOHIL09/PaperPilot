@@ -72,6 +72,29 @@ class Settings(BaseSettings):
     # Where `reranker data --dump-negatives N` writes the blind (query, passage) audit items.
     reranker_audit_path: Path = Path("playground/reranker_audit.jsonl")
 
+    # Serving (Part 7)
+    qdrant_api_key: SecretStr | None = None  # for a hosted Qdrant; None for a local one
+    llm_api_base: str | None = None  # OpenAI-compatible base URL for the generator (LiteLLM)
+    llm_timeout_s: float = 60.0
+    llm_mock_response: str | None = None  # answer every question with this text (no LLM call)
+    serve_host: str = "127.0.0.1"
+    serve_port: int = 8000
+    serve_llm_retries: int = 1
+    serve_llm_rpm: int = 0  # requests per minute for the serving LLM client; 0: no limit
+    serve_max_concurrent_answers: int = 2
+    serve_max_k: int = 10
+    serve_answer_cache_size: int = 256
+    serve_api_key: SecretStr | None = None  # None: the API does not ask for a key
+    serve_cors_origins: list[str] = []
+    serve_log_dir: Path | None = Path("data/serving")
+    serve_log_queries: bool = True
+    serve_strict: bool = True
+    serve_expected_embedder_digest: str | None = None
+    serve_expected_reranker_digest: str | None = None
+    serve_bundle_dir: Path = Path("build/serving")
+    # Where `serve fetch` downloads the private bundle from: a path, file:// or https URL.
+    serve_bundle_url: str | None = None
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
