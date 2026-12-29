@@ -4,6 +4,9 @@
 # the vectors live in a Qdrant server (compose.yaml). Build from the repo root:
 #   docker build -f docker/api.Dockerfile --build-arg GIT_COMMIT=$(git rev-parse HEAD) \
 #     -t paperpilot-api:dev .
+# The release manifest (Part 8) is copied to /app/configs/release.json, where the default
+# `release_file` (relative to WORKDIR /app) finds it; a bundle's /bundle/release.json still takes
+# precedence (serving.loader.release_path).
 ARG PYTHON_IMAGE=python:3.12.16-slim-bookworm
 
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
@@ -43,8 +46,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ---------- runtime ----------
 FROM ${PYTHON_IMAGE} AS runtime
 ARG GIT_COMMIT=unknown
+ARG IMAGE_SOURCE=https://github.com/SPGOHIL09/PaperPilot
 LABEL org.opencontainers.image.title="paperpilot-api" \
       org.opencontainers.image.description="PaperPilot RAG API (CPU)" \
+      org.opencontainers.image.source="${IMAGE_SOURCE}" \
       org.opencontainers.image.revision="${GIT_COMMIT}"
 
 RUN groupadd --gid 10001 app \
@@ -83,6 +88,16 @@ banned = ("nvidia", "triton", "mlflow", "cuda")
 found = sorted(p.name for p in site.iterdir() if p.name.lower().startswith(banned))
 assert not found, f"pruned packages are installed: {found}"
 print("ok: torch", torch.__version__)
+EOF
+
+# The release manifest, after the heavy layers so a promotion only rebuilds the last few layers.
+# Root-owned, read-only for the app user; the build fails unless it parses as release-v1.
+COPY configs/release.json /app/configs/release.json
+RUN python - <<'EOF'
+from pathlib import Path
+from paperpilot.release.schema import load_release_file
+rf = load_release_file(Path("/app/configs/release.json"))
+print("ok: release", rf.production)
 EOF
 
 USER app

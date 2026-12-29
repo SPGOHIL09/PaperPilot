@@ -109,6 +109,48 @@ def test_dockerignore_excludes_env_variants_and_dvc_local_config() -> None:
     assert {".env.*", ".dvc/config.local"} <= entries
 
 
+def test_dockerfile_ships_the_release_where_settings_finds_it() -> None:
+    from paperpilot.config import Settings
+
+    lines = _instructions(DOCKERFILE.read_text())
+    runtime = lines[next(i for i, line in enumerate(lines) if "AS runtime" in line) :]
+    workdir = [line.split()[1] for line in runtime if line.startswith("WORKDIR ")][-1]
+    default = Settings.model_fields["release_file"].default
+    target = f"{workdir}/{default.as_posix()}"
+    assert f"COPY configs/release.json {target}" in runtime
+    assert "load_release_file" in DOCKERFILE.read_text()  # build-time release-v1 check
+    assert (ROOT / "configs" / "release.json").is_file()
+
+
+def test_dockerignore_keeps_the_release_file() -> None:
+    entries = {line.strip().strip("/") for line in DOCKERIGNORE.read_text().splitlines()}
+    assert not entries & {"configs", "configs/release.json", "*.json", "configs/*"}
+
+
+def test_runtime_image_has_oci_labels() -> None:
+    text = DOCKERFILE.read_text()
+    runtime = " ".join(_instructions(text[text.index("AS runtime") :]))
+    assert "ARG IMAGE_SOURCE=https://github.com/SPGOHIL09/PaperPilot" in runtime
+    assert 'org.opencontainers.image.source="${IMAGE_SOURCE}"' in runtime
+    assert 'org.opencontainers.image.revision="${GIT_COMMIT}"' in runtime
+    assert "org.opencontainers.image.description=" in runtime
+
+
+def test_compose_image_is_overridable_with_a_local_default(compose: dict[str, Any]) -> None:
+    api = compose["services"]["api"]
+    assert api["image"] == "${PAPERPILOT_IMAGE:-paperpilot-api:dev}"
+    assert api["build"]["dockerfile"] == "docker/api.Dockerfile"
+    assert "PAPERPILOT_IMAGE" in COMPOSE.read_text().split("\nname:", 1)[0]
+
+
+def test_compose_passes_threads_and_release_file_without_defaults(
+    compose: dict[str, Any],
+) -> None:
+    env = compose["services"]["api"]["environment"]
+    for name in ("PAPERPILOT_SERVE_TORCH_THREADS", "PAPERPILOT_RELEASE_FILE"):
+        assert name in env and env[name] is None, name  # unset in the shell: not passed
+
+
 def test_ci_docker_job_enforces_c1() -> None:
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert 'MAX_BYTES: "2000000000"' in ci

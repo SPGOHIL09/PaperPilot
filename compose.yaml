@@ -9,6 +9,12 @@
 #       -v "$PWD/build/serving/data/index:/seed" api \
 #       paperpilot serve push-index --from /seed/qdrant
 #   then `docker compose restart api` if it started before the push.
+# A published image instead of a local build (Part 8; the GHCR package is private, so
+# `docker login ghcr.io` first):
+#   PAPERPILOT_IMAGE=ghcr.io/spgohil09/paperpilot-api:sha-<short> docker compose up -d --no-build
+# Torch threads in the API: PAPERPILOT_SERVE_TORCH_THREADS=<n> (unset: torch's default).
+# The release: the bundle's release.json, else the image's /app/configs/release.json;
+# PAPERPILOT_RELEASE_FILE overrides it (a path inside the container; empty ignores releases).
 # Secrets (API keys) are passed through from the shell / .env at run time, never baked in.
 name: paperpilot
 
@@ -42,7 +48,7 @@ services:
       dockerfile: docker/api.Dockerfile
       args:
         GIT_COMMIT: ${GIT_COMMIT:-unknown}
-    image: paperpilot-api:dev
+    image: ${PAPERPILOT_IMAGE:-paperpilot-api:dev}
     depends_on:
       qdrant:
         condition: service_healthy
@@ -59,6 +65,8 @@ services:
       PAPERPILOT_LLM_MOCK_RESPONSE:
       PAPERPILOT_RETRIEVER:
       PAPERPILOT_RERANKER:
+      PAPERPILOT_SERVE_TORCH_THREADS:
+      PAPERPILOT_RELEASE_FILE:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
