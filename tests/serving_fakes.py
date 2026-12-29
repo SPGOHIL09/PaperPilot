@@ -140,6 +140,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "qdrant_api_key": "sk-secret-qdrant",
         "llm_api_base": "http://user:hunter2@host:11434",
         "serve_max_concurrent_answers": 1,
+        "release_file": None,  # hermetic: not the repo's configs/release.json
     }
     values.update(overrides)
     return Settings(**values)

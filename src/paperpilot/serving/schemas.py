@@ -67,7 +67,9 @@ class ModelsUsed(BaseModel):
     reranker: str | None = None  # None: not reranked
     llm: str | None = None  # None: retrieval only
     prompt_version: str | None = None
-    candidate: bool = False  # a non-default retriever or reranker served this response
+    # A retriever or reranker other than the released one (an env override) served this response.
+    candidate: bool = False
+    release_id: str | None = None  # the production release of the release file; None: no release
 
 
 class Passage(BaseModel):
@@ -172,6 +174,8 @@ class SelfCheck(BaseModel):
 
 class RetrieverInfo(BaseModel):
     name: str
+    # The released model (the release's production entry, else the Settings default); `label`
+    # is "candidate" for an explicit env override that differs from it.
     is_default: bool
     embedding_model: str
     model_digest: str | None = None
@@ -221,6 +225,15 @@ class SearchInfo(BaseModel):
     rrf_k: int
 
 
+class ReleaseInfo(BaseModel):
+    """The release file the service read (Part 8)."""
+
+    id: str  # its production release
+    file_sha256: str
+    # Components whose explicit env setting differs from the production release.
+    overrides: list[Literal["retriever", "reranker"]] = []
+
+
 class ModelsResponse(BaseModel):
     app: AppInfo
     device: str
@@ -228,3 +241,5 @@ class ModelsResponse(BaseModel):
     reranker: RerankerInfo | None = None
     llm: LLMInfo
     search: SearchInfo
+    release: ReleaseInfo | None = None  # None: no release file (Part 7 defaults)
+    torch_threads: int | None = None  # torch's intra-op threads; None: torch is not installed

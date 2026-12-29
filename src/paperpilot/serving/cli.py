@@ -193,24 +193,44 @@ def serve_bundle(
             "`serve push-index --from <bundle>/data/index/qdrant`."
         ),
     ] = False,
+    from_release: Annotated[
+        bool,
+        typer.Option(
+            help="Also ship the production release's retriever and reranker (from "
+            "PAPERPILOT_RELEASE_FILE) and the release file; refuse weights whose digest differs "
+            "from the release's."
+        ),
+    ] = False,
 ) -> None:
     """Build the private serving bundle (models, BM25, catalog; no secrets; vectors only with
     --with-index)."""
+    from paperpilot.release.schema import ReleaseError
     from paperpilot.serving.bundle import INDEX_SIZE, run_bundle
 
+    settings = get_settings()
+    if from_release and settings.release_file is None:
+        typer.echo("bundle failed: --from-release needs PAPERPILOT_RELEASE_FILE")
+        raise typer.Exit(1)
     if with_index:
         typer.echo(f"--with-index: copying the embedded base index ({INDEX_SIZE})", err=True)
     try:
         stats = run_bundle(
-            get_settings(),
+            settings,
             out,
             include_reranker=reranker or (),
             include_embedder=embedder or (),
             no_bm25=no_bm25,
             archive=archive,
             with_index=with_index,
+            release_file=settings.release_file if from_release else None,
         )
-    except (FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as e:
+    except (
+        FileNotFoundError,
+        FileExistsError,
+        NotADirectoryError,
+        ValueError,
+        ReleaseError,
+    ) as e:
         typer.echo(f"bundle failed: {e}")
         raise typer.Exit(1) from None
     typer.echo(json.dumps(stats, indent=2, default=str))

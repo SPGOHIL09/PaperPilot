@@ -87,6 +87,7 @@ class RequestLog:
                     retriever_digest=info.retriever.model_digest,
                     reranker_digest=info.reranker.digest if info.reranker else None,
                     llm_digest=info.llm.ollama_digest,
+                    release_id=info.release.id if info.release else None,
                 )
             if response is not None:
                 record.update(_response_fields(response))
