@@ -388,8 +388,8 @@ stages:
       size: 290
     - path: src/paperpilot/cli.py
       hash: md5
-      md5: baa4cb3d9be7214d7c7ec28d920bc3ad
-      size: 46936
+      md5: b708a6eb44691f59ba981991f64e7191
+      size: 47335
     - path: src/paperpilot/config.py
       hash: md5
       md5: e1e5cc2f7dd4831e69d33fda3cb47af7
@@ -400,8 +400,8 @@ stages:
       size: 5001
     - path: src/paperpilot/evaluation/answer_eval.py
       hash: md5
-      md5: 3c5dc161dd990e8d1b4eb66d562e8a43
-      size: 29164
+      md5: 09d3de25bf9d2e11073dbeeb9ac0bb6d
+      size: 29344
     - path: src/paperpilot/evaluation/answers.py
       hash: md5
       md5: fa666a37ff49a35920f55c602d0551c7
@@ -1986,19 +1986,44 @@ stages:
       md5: 8b6f4f3700e46770ce16fdfa89cb6da0
       size: 8996
   release_gate:
-    cmd: uv run paperpilot release gate --write
+    cmd: uv run paperpilot release gate --all --write
     deps:
     - path: configs/release.json
       hash: md5
       md5: 3439ee72e5a61954b98cdd3229a754ef
       size: 464
+    - path: metrics/release/r2
+      hash: md5
+      md5: 9442cd454d7fbc5143720da1c5d1179e.dir
+      size: 6349
+      nfiles: 1
+    - path: metrics/reranker/final_test.json
+      hash: md5
+      md5: 277fa74214646ba994eb7ae562e36555
+      size: 22683
+    - path: metrics/reranker_selection.json
+      hash: md5
+      md5: 8b6f4f3700e46770ce16fdfa89cb6da0
+      size: 8996
+    - path: src/paperpilot/evaluation/guardrails.py
+      hash: md5
+      md5: 5e2f56d09d98d1704985b1e7390d1644
+      size: 1620
     - path: src/paperpilot/release
       hash: md5
-      md5: df4c8427a2981bdb0a4f1e6e620b241a.dir
-      size: 55598
+      md5: 22e92195bd0108a3ed0d4e24f2c592f5.dir
+      size: 69570
       nfiles: 7
     outs:
+    - path: metrics/release/r1/gate.json
+      hash: md5
+      md5: 40f3d9ba76dc1cb8b81dd9b2229462dc
+      size: 982
+    - path: metrics/release/r2/gate.json
+      hash: md5
+      md5: 734a762fcda31b00ff9491e0aadff7dc
+      size: 6349
     - path: metrics/release_gate.json
       hash: md5
-      md5: b10f109daa85b890763ebbeff2736a99
-      size: 959
+      md5: 40f3d9ba76dc1cb8b81dd9b2229462dc
+      size: 982

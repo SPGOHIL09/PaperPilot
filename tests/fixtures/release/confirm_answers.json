@@ -1,6 +1,55 @@
 {
   "run_a": "data/rag/runs/val-confirm-rag-v1-k5-dense/answers.jsonl",
   "run_b": "data/rag/runs/val-confirm-rag-v1-k5-dense-rr_ft-minilm/answers.jsonl",
+  "seed": 13,
+  "allow_judge_mismatch": false,
+  "warnings": [],
+  "runs": {
+    "a": {
+      "subset": "confirm",
+      "sample": 339,
+      "seed": 13,
+      "llm_model": "ollama_chat/qwen2.5:7b",
+      "judge_model": "ollama_chat/llama3.1:8b",
+      "prompt_versions": {
+        "rag": "rag-v1",
+        "correct": "correct-v2",
+        "faithful": "faithful-v2"
+      },
+      "k": 5,
+      "search_mode": "dense",
+      "retriever": "base",
+      "model_digest": null,
+      "reranker": "none",
+      "reranker_digest": null,
+      "rerank_candidates": null,
+      "chunks_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "cache_only": false,
+      "live_calls": 339
+    },
+    "b": {
+      "subset": "confirm",
+      "sample": 339,
+      "seed": 13,
+      "llm_model": "ollama_chat/qwen2.5:7b",
+      "judge_model": "ollama_chat/llama3.1:8b",
+      "prompt_versions": {
+        "rag": "rag-v1",
+        "correct": "correct-v2",
+        "faithful": "faithful-v2"
+      },
+      "k": 5,
+      "search_mode": "dense",
+      "retriever": "base",
+      "model_digest": null,
+      "reranker": "ft-minilm",
+      "reranker_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "rerank_candidates": 50,
+      "chunks_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "cache_only": false,
+      "live_calls": 339
+    }
+  },
   "retriever": {
     "a": "base",
     "b": "base"

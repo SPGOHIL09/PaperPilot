@@ -1,5 +1,6 @@
 {
   "split": "test",
+  "reopened": false,
   "candidate": "ft-minilm",
   "rerankers": {
     "ft-minilm": {

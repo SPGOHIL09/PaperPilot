@@ -14,13 +14,13 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "no release on the base was changed or removed",
+      "detail": "no release or event on the base was changed or removed",
       "id": "E5",
-      "limit": "releases append-only relative to main",
+      "limit": "releases and events append-only relative to main",
       "source": null,
       "source_sha256": null,
       "status": "pass",
-      "value": 0
+      "value": null
     }
   ],
   "components": {

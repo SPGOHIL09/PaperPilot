@@ -1,20 +1,24 @@
-"""Evidence files and git facts for the release gate (rules E1-E6 except E2).
+"""Evidence files and git facts for the release gate (rules E1, E3-E6; E2 is in rules.py).
 
-The evidence lives at fixed paths (below). Every file read is hashed (sha256), so the gate
-output names the exact bytes it judged. Git facts go through the `GitRunner` protocol so tests
-use a fake; `SubprocessGit` shells out to git.
+The evidence of a release lives at fixed per-release paths, `metrics/release/<id>/...`, next to
+its gate file `metrics/release/<id>/gate.json`. Every file read is hashed (sha256), so the gate
+output names the exact bytes it judged; a symlink or a path outside the repository is refused.
+Git facts go through the `GitRunner` protocol so tests use a fake; `SubprocessGit` shells out
+to git with the caller's `GIT_*` variables removed, and fails closed on any unexpected error.
 
 The protocol commit is the commit that first added docs/parts/08-promotion-ci.md (found with
-`git log --diff-filter=A`), so later edits to that doc do not move it. A shallow clone cannot
-see it reliably and is refused. Rewriting history (a squash or rebase merge) changes it.
+`git log --topo-order --diff-filter=A`), so later edits to that doc do not move it. A shallow
+clone cannot see it reliably and is refused. Rewriting history (a squash or rebase merge)
+changes it.
 """
 
 import json
-import re
+import os
 import subprocess
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
@@ -22,16 +26,13 @@ from paperpilot.release.rules import Check, Doc, make_check
 from paperpilot.release.schema import ReleaseFile, file_sha256
 
 PROTOCOL_DOC = "docs/parts/08-promotion-ci.md"
-RELEASE_FILE = "configs/release.json"  # its path in git (E5 reads the base copy from here)
+RELEASE_FILE = "configs/release.json"  # the only manifest the gate reads (E5 reads it on the base)
 EVIDENCE_DIR = "metrics/release"
-CONFIRM_ANSWERS = f"{EVIDENCE_DIR}/confirm_answers.json"  # `eval compare-answers --out`
-PARITY = f"{EVIDENCE_DIR}/parity-docker-cpu-release.json"  # D1
-BENCH = f"{EVIDENCE_DIR}/bench-docker-cpu-release.json"  # D2 (three runs back to back)
-THREADS = f"{EVIDENCE_DIR}/diag-threads.json"  # T0
-PART8_EVIDENCE = (CONFIRM_ANSWERS, PARITY, BENCH, THREADS)  # E3: committed after the protocol
+GATE_NAME = "gate.json"  # metrics/release/<id>/gate.json
 RERANKER_SELECTION = "metrics/reranker_selection.json"  # M1 (Part 6)
 RERANKER_FINAL_TEST = "metrics/reranker/final_test.json"  # M2 (Part 6; a summary, not the split)
-BASE_REFS = ("origin/main", "main")  # E5: the first that exists is the base
+FROZEN = (RERANKER_SELECTION, RERANKER_FINAL_TEST)  # E3: unchanged since the protocol commit
+BASE_REFS = ("origin/main", "main")  # E5 without --base-ref: the first that resolves
 # E6: test-split files tracked in git (git pathspecs) and the DVC lock entry of the split.
 TEST_SPLIT_PATHSPECS = (
     "data/eval/test.jsonl",
@@ -43,11 +44,41 @@ TEST_SPLIT_LOCK = "data/eval/test.jsonl"
 DVC_LOCK = "dvc.lock"
 
 
+@dataclass(frozen=True)
+class EvidencePaths:
+    """The Part 8 evidence files of one release (repo-relative)."""
+
+    confirm: str  # `eval compare-answers --out` (R0-R2)
+    parity: str  # D1
+    bench: str  # D2 (three runs back to back)
+    threads: str  # T0
+
+    @property
+    def all(self) -> tuple[str, str, str, str]:
+        return (self.confirm, self.parity, self.bench, self.threads)
+
+
+def evidence_paths(release_id: str) -> EvidencePaths:
+    base = f"{EVIDENCE_DIR}/{release_id}"
+    return EvidencePaths(
+        confirm=f"{base}/confirm_answers.json",
+        parity=f"{base}/parity-docker-cpu-release.json",
+        bench=f"{base}/bench-docker-cpu-release.json",
+        threads=f"{base}/diag-threads.json",
+    )
+
+
+def gate_path(release_id: str) -> str:
+    return f"{EVIDENCE_DIR}/{release_id}/{GATE_NAME}"
+
+
 class GitError(RuntimeError):
     """git failed, or the repository cannot answer (shallow clone, no protocol commit)."""
 
 
 class GitRunner(Protocol):
+    def toplevel(self) -> Path: ...
+
     def first_added(self, path: str) -> str | None:
         """The oldest commit in HEAD's history that added `path`; None if never committed."""
         ...
@@ -59,12 +90,20 @@ class GitRunner(Protocol):
         ...
 
     def show(self, rev: str, path: str) -> str | None:
-        """`path` at `rev`; None if it does not exist there."""
+        """`path` at `rev`; None only if `rev` exists and has no such path."""
         ...
 
-    def rev_exists(self, rev: str) -> bool: ...
+    def resolve(self, rev: str) -> str | None:
+        """The commit sha of `rev`; None if it does not exist."""
+        ...
 
     def is_shallow(self) -> bool: ...
+
+
+def git_env() -> dict[str, str]:
+    """The environment without `GIT_*` variables (a hook's GIT_DIR / GIT_INDEX_FILE would
+    otherwise point git at another repository)."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
 
 class SubprocessGit:
@@ -74,9 +113,10 @@ class SubprocessGit:
         self.repo_root = repo_root
 
     def _run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        cmd = ["git", "-c", "commit.gpgsign=false", *args]
         try:
             proc = subprocess.run(
-                ["git", *args], cwd=self.repo_root, capture_output=True, text=True, check=False
+                cmd, cwd=self.repo_root, capture_output=True, text=True, check=False, env=git_env()
             )
         except FileNotFoundError as e:
             raise GitError("git is not installed") from e
@@ -84,9 +124,13 @@ class SubprocessGit:
             raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
         return proc
 
+    def toplevel(self) -> Path:
+        return Path(self._run("rev-parse", "--show-toplevel").stdout.strip())
+
     def first_added(self, path: str) -> str | None:
-        out = self._run("log", "--diff-filter=A", "--format=%H", "--", path).stdout.split()
-        return out[-1] if out else None
+        out = self._run("log", "--topo-order", "--diff-filter=A", "--format=%H", "--", path)
+        commits = out.stdout.split()
+        return commits[-1] if commits else None
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         proc = self._run("merge-base", "--is-ancestor", ancestor, descendant, check=False)
@@ -99,12 +143,16 @@ class SubprocessGit:
         return sorted(line for line in out.splitlines() if line)
 
     def show(self, rev: str, path: str) -> str | None:
-        proc = self._run("show", f"{rev}:{path}", check=False)
-        return proc.stdout if proc.returncode == 0 else None
+        commit = self.resolve(rev)
+        if commit is None:
+            raise GitError(f"git: no revision {rev!r}")
+        if not self._run("ls-tree", "--name-only", commit, "--", path).stdout.strip():
+            return None
+        return self._run("show", f"{commit}:{path}").stdout
 
-    def rev_exists(self, rev: str) -> bool:
+    def resolve(self, rev: str) -> str | None:
         proc = self._run("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False)
-        return proc.returncode == 0
+        return proc.stdout.strip() if proc.returncode == 0 else None
 
     def is_shallow(self) -> bool:
         return self._run("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
@@ -120,15 +168,23 @@ def protocol_commit(git: GitRunner) -> str:
     return commit
 
 
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"non-finite number {name}")
+
+
 def read_doc(repo_root: Path, path: str) -> Doc:
-    """An evidence file as a `Doc`: absent -> no sha; not a JSON object -> sha and an error."""
-    full = repo_root / path
+    """An evidence file as a `Doc`: absent -> no sha, no error; a symlink, a path outside the
+    repository, invalid JSON (NaN / Infinity included) or not an object -> an error."""
+    root = repo_root.resolve()
+    full = root / path
+    if full.is_symlink() or (full.exists() and full.resolve() != full):
+        return Doc(path, None, None, f"{path} is a symlink or leaves the repository: refused")
     if not full.is_file():
         return Doc(path)
     sha = file_sha256(full)
     try:
-        data = json.loads(full.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        data = json.loads(full.read_text(encoding="utf-8"), parse_constant=_no_constant)
+    except (ValueError, UnicodeDecodeError) as e:  # JSONDecodeError is a ValueError
         return Doc(path, sha, None, f"{path} is not valid JSON: {e}")
     if not isinstance(data, dict):
         return Doc(path, sha, None, f"{path} is not a JSON object")
@@ -142,14 +198,21 @@ def check_e1(ok: bool, detail: str) -> Check:
 
 def check_e3(git: GitRunner, protocol: str, docs: Sequence[Doc], recorded: str | None) -> Check:
     """E3: each Part 8 evidence file was first committed after the protocol commit, which is an
-    ancestor of HEAD. `recorded` is the release's protocol commit (None for a proposal)."""
-    limit = "evidence first committed after the protocol commit"
+    ancestor of HEAD; the Part 6 files behind M1 / M2 are unchanged since the protocol commit.
+    `recorded` is the release's protocol commit (None for a proposal)."""
+    limit = "Part 8 evidence first committed after the protocol commit; M1 / M2 files frozen"
     present = [d for d in docs if d.sha256 is not None]
     problems = []
     if recorded is not None and recorded != protocol:
         problems.append(f"the release records protocol commit {recorded}, not {protocol}")
     if not git.is_ancestor(protocol, "HEAD"):
         problems.append("the protocol commit is not an ancestor of HEAD")
+    changed = git.changed_since(protocol, FROZEN)
+    if changed:
+        problems.append(f"M1 / M2 files changed since the protocol commit: {changed}")
+    absent = [p for p in FROZEN if git.show(protocol, p) is None]
+    if absent:
+        problems.append(f"M1 / M2 files not in the protocol commit: {absent}")
     uncommitted = []
     for doc in present:
         added = git.first_added(doc.path)
@@ -162,7 +225,10 @@ def check_e3(git: GitRunner, protocol: str, docs: Sequence[Doc], recorded: str |
     if uncommitted:
         detail = f"not committed yet (commit the evidence, then rerun the gate): {uncommitted}"
         return make_check("E3", "missing", detail, protocol, limit)
-    detail = f"{len(present)} evidence files first committed after the protocol commit"
+    detail = (
+        f"{len(present)} evidence files first committed after the protocol commit; "
+        "M1 / M2 files unchanged since it"
+    )
     return make_check("E3", "pass", detail, protocol, limit)
 
 
@@ -187,14 +253,23 @@ def check_e4(recorded: Mapping[str, str] | None, docs: Sequence[Doc]) -> Check:
     return make_check("E4", "fail" if problems else "pass", detail, len(read), limit)
 
 
-def check_e5(current: ReleaseFile, base_text: str | None, base_found: bool) -> Check:
-    """E5: no release present on the base (main) is changed or removed, and the base releases
-    stay in their order at the start. `base_found` False: no base ref to compare with."""
-    limit = "releases append-only relative to main"
-    if not base_found:
-        return make_check("E5", "missing", "no base manifest (main) to compare with", None, limit)
+BaseState = Literal["found", "none", "head"]
+E5_PASS = "no release or event on the base was changed or removed"
+
+
+def check_e5(current: ReleaseFile, base_text: str | None, state: BaseState) -> Check:
+    """E5: releases and events are append-only relative to the base (main): every base release
+    is unchanged and they stay first and in order; the base events are a prefix of the events.
+    `state`: "none" (no base ref) or "head" (the base is HEAD itself: nothing to compare) is
+    `missing`. A base without a manifest passes with the same output as an unchanged one."""
+    limit = "releases and events append-only relative to main"
+    if state == "none":
+        return make_check("E5", "missing", "no base (main) to compare with", None, limit)
+    if state == "head":
+        detail = "the base resolves to HEAD: pass --base-ref (the PR base or the push's before)"
+        return make_check("E5", "missing", detail, None, limit)
     if base_text is None:
-        return make_check("E5", "pass", "no release on the base was changed or removed", 0, limit)
+        return make_check("E5", "pass", E5_PASS, None, limit)
     try:
         base = ReleaseFile.model_validate(json.loads(base_text))
     except (json.JSONDecodeError, ValidationError) as e:
@@ -206,18 +281,25 @@ def check_e5(current: ReleaseFile, base_text: str | None, base_found: bool) -> C
     ]
     if not problems and list(current.releases)[: len(base.releases)] != list(base.releases):
         problems.append("the base releases are no longer first and in order")
-    detail = "; ".join(problems) or "no release on the base was changed or removed"
+    if current.events[: len(base.events)] != base.events:
+        problems.append("the base events are not a prefix of the events")
+    detail = "; ".join(problems) or E5_PASS
     return make_check("E5", "fail" if problems else "pass", detail, None, limit)
-
-
-_LOCK_ENTRY = re.compile(r"- path: (\S+)\n(?:\s+\w+: .*\n)*?\s+md5: ([0-9a-f]+)")
 
 
 def lock_md5s(text: str | None, path: str) -> set[str]:
     """The md5s that `dvc.lock` records for `path` (as a dep or an out of any stage)."""
     if text is None:
         return set()
-    return {md5 for p, md5 in _LOCK_ENTRY.findall(text) if p == path}
+    import yaml  # lazy: PyYAML comes with DVC (dev); only E6 needs it
+
+    data = yaml.safe_load(text) or {}
+    found = set()
+    for stage in (data.get("stages") or {}).values():
+        for entry in [*(stage.get("deps") or []), *(stage.get("outs") or [])]:
+            if entry.get("path") == path and entry.get("md5"):
+                found.add(str(entry["md5"]))
+    return found
 
 
 def check_e6(git: GitRunner, protocol: str, lock_now: str | None) -> Check:
@@ -228,7 +310,7 @@ def check_e6(git: GitRunner, protocol: str, lock_now: str | None) -> Check:
     problems = [f"changed: {changed}"] if changed else []
     then = lock_md5s(git.show(protocol, DVC_LOCK), TEST_SPLIT_LOCK)
     now = lock_md5s(lock_now, TEST_SPLIT_LOCK)
-    if then != now:
+    if not then or then != now:
         problems.append(
             f"{DVC_LOCK} records {TEST_SPLIT_LOCK} as {sorted(now)}, was {sorted(then)}"
         )

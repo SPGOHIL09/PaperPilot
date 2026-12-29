@@ -509,16 +509,27 @@ stages:
       - metrics/reranker_selection.json:
           cache: false
 
-  # Part 8: the release gate on the production release of configs/release.json (rules in
-  # release/rules.py, protocol docs/parts/08-promotion-ci.md). Also writes
-  # metrics/release/<id>-gate.json. CI reruns it and fails on any diff of the gate file.
+  # Part 8: the release gate on every release of configs/release.json and every proposal in
+  # release/rules.py PROPOSALS (protocol docs/parts/08-promotion-ci.md). It also reads git
+  # (protocol commit, E3, E5, E6), so it always runs. CI reruns it and fails on any diff of a
+  # gate file. The r2 evidence files are measured later (Part 8 step 4); until then they are
+  # missing deps and the r2 gate is "incomplete".
   release_gate:
-    cmd: uv run paperpilot release gate --write
+    cmd: uv run paperpilot release gate --all --write
+    always_changed: true
     deps:
       - configs/release.json
       - src/paperpilot/release
+      - src/paperpilot/evaluation/guardrails.py
+      - metrics/reranker_selection.json  # M1
+      - metrics/reranker/final_test.json  # M2
+      - metrics/release/r2  # the r2 evidence (R0-R2, D1, D2, T0) and its gate file
     metrics:
       - metrics/release_gate.json:
+          cache: false
+      - metrics/release/r1/gate.json:
+          cache: false
+      - metrics/release/r2/gate.json:
           cache: false
 
 # Written by commands that are not stages (test-split and answer runs), tracked for

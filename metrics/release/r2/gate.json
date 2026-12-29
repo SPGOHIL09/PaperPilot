@@ -1,0 +1,219 @@
+{
+  "checks": [
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "metrics/release/r2/parity-docker-cpu-release.json not found",
+      "id": "D1",
+      "limit": {
+        "max_abs_recall_diff": 0.005,
+        "min_match_rate": 0.97,
+        "queries": 868
+      },
+      "source": "metrics/release/r2/parity-docker-cpu-release.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "metrics/release/r2/bench-docker-cpu-release.json not found",
+      "id": "D2",
+      "limit": {
+        "max_reruns": 2,
+        "median_p95_ms_max": 1500.0,
+        "queries": 200,
+        "runs": 3,
+        "warmup": 20
+      },
+      "source": "metrics/release/r2/bench-docker-cpu-release.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "the manifest matches release-v1 and production names a release",
+      "id": "E1",
+      "limit": "release-v1 schema",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no digest recorded in ['reranker: confirm B', 'reranker: D1', 'reranker: D2', 'retriever: D1', 'retriever: D2', 'chunks: confirm A', 'chunks: confirm B', 'chunks: D1', 'chunks: D2']; retriever weights are not pinned: its id is compared without '@unpinned'",
+      "id": "E2",
+      "limit": "one digest per chain",
+      "source": null,
+      "source_sha256": null,
+      "status": "missing",
+      "value": {
+        "chunks": null,
+        "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+        "retriever": "BAAI/bge-small-en-v1.5"
+      }
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "0 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
+      "id": "E3",
+      "limit": "Part 8 evidence first committed after the protocol commit; M1 / M2 files frozen",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": "bf66913fb03387ee29539d0314f4fb88a0280dfc"
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "proposal: 2 files hashed; they become the release's evidence",
+      "id": "E4",
+      "limit": "recorded sha256 = file sha256",
+      "source": null,
+      "source_sha256": null,
+      "status": "n_a",
+      "value": 2
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no release or event on the base was changed or removed",
+      "id": "E5",
+      "limit": "releases and events append-only relative to main",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no test-split file changed since the protocol commit",
+      "id": "E6",
+      "limit": "no test-split change since the protocol commit",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "ft-minilm is the eligible winner, same digest",
+      "id": "M1",
+      "limit": "eligible winner of the selection, same digest",
+      "source": "metrics/reranker_selection.json",
+      "source_sha256": "7e26ab3bdd1630b990acc3e29feb6a154eff2b75a9f137b84b239541f1606097",
+      "status": "pass",
+      "value": "ft-minilm"
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "final test CI lower bound 0.2619 > 0, same digest",
+      "id": "M2",
+      "limit": "> 0 (qasper dense recall@5 CI lower bound)",
+      "source": "metrics/reranker/final_test.json",
+      "source_sha256": "a7fb07fdb8b65aa0cc9740ff1875aaa6675b682e96e844d2d04f766f8dd5ca00",
+      "status": "pass",
+      "value": 0.2619
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "id": "R0",
+      "limit": {
+        "a": "r1",
+        "b": "r2",
+        "papers": 126,
+        "questions": 339
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "id": "R1",
+      "limit": {
+        "ci_low_above": 0.0,
+        "min_delta": 0.03,
+        "n": 339,
+        "resamples": 10000,
+        "seed": 13
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "id": "R2",
+      "limit": {
+        "citation_drop_max": 0.05,
+        "latency_ratio_max": 2.0,
+        "unsupported_ci_high_below": 0.05,
+        "words_ratio_max": 1.25
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    },
+    {
+      "blind": true,
+      "blocking": false,
+      "detail": "metrics/release/r2/diag-threads.json not found",
+      "id": "T0",
+      "limit": {
+        "settings": [
+          "default",
+          "2",
+          "4",
+          "8"
+        ],
+        "tie": 0.05
+      },
+      "source": "metrics/release/r2/diag-threads.json",
+      "source_sha256": null,
+      "status": "missing",
+      "value": null
+    }
+  ],
+  "components": {
+    "reranker": {
+      "model_digest": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+      "name": "ft-minilm"
+    },
+    "retriever": {
+      "model_digest": "BAAI/bge-small-en-v1.5",
+      "name": "base"
+    }
+  },
+  "evidence": {
+    "metrics/reranker/final_test.json": "a7fb07fdb8b65aa0cc9740ff1875aaa6675b682e96e844d2d04f766f8dd5ca00",
+    "metrics/reranker_selection.json": "7e26ab3bdd1630b990acc3e29feb6a154eff2b75a9f137b84b239541f1606097"
+  },
+  "failed": [],
+  "known_before_protocol": [
+    "M1",
+    "M2"
+  ],
+  "protocol_commit": "bf66913fb03387ee29539d0314f4fb88a0280dfc",
+  "release": "r2",
+  "schema": "gate-v1",
+  "verdict": "incomplete"
+}

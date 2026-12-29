@@ -21,6 +21,8 @@
             "reranker_candidates": 50,
             "default_mode": "dense",
             "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
               "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
             }
           },
@@ -60,6 +62,8 @@
             "reranker_candidates": 50,
             "default_mode": "dense",
             "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
               "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
             }
           },
@@ -99,6 +103,8 @@
             "reranker_candidates": 50,
             "default_mode": "dense",
             "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
               "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
             }
           },
