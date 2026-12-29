@@ -221,3 +221,183 @@ Planned step order:
    from `main`.
 7. Write the remaining sections of this doc (results, concepts, design decisions, interview notes,
    "Go deeper") and update `docs/concepts.md`.
+
+### Amendment 1 (before any measurement)
+
+Decided by the project owner on 2026-12-28, in a later commit than the protocol commit (`bf66913`).
+
+**This amendment is additive.** The protocol text above is unchanged from the protocol commit: no
+threshold, rule or sentence was edited. The amendment records what the gate code does that the
+original text left open or got wrong, and where the evidence files live. Where it says "supersedes"
+it names a place in the original text and says which reading applies from now on. Editing this file
+does not move the protocol commit, because E3 uses the commit that first *added* the file.
+
+#### Status: nothing has been measured
+
+At the time of this amendment:
+
+- **No confirm-set run** has happened: there is no `data/rag/runs/val-confirm-*` folder.
+- **No container parity (D1), container latency (D2) or thread sweep (T0) run** has happened.
+- `metrics/release/r2/` holds **only** `gate.json`, the incomplete gate file: the verdict is
+  `incomplete`, D1 and D2 are `missing`, and E2 is `missing` because no run has recorded a digest.
+  `metrics/release/r1/gate.json` is the baseline's gate file. The Part 7 files under
+  `metrics/serving/` are unchanged and are not Part 8 evidence.
+- The commit list of the branch, `bf66913` (protocol), `2d4b22e` (manifest schema, runtime
+  precedence, Settings fields), `8689633` (the gate), `8a66d8c` and `d117f91` (the fixes below), has
+  no commit that adds a confirm, parity, bench or thread-sweep file. The drafter of this amendment
+  checked the working tree and the reflog; it could not run `git log` itself, so the owner should
+  confirm with `git log --stat -- metrics/release` before the first measurement.
+
+#### 1. Why
+
+A code review of the gate **before any measurement** found that it could pass wrongly. The review
+found, among others:
+
+- **It failed open on NaN.** A recorded `NaN` did not make a rule fail; now a non-finite or invalid
+  number fails.
+- **It could not verify how the runs were made.** `compare-answers --out` did not record the seed,
+  the judges, the generator or the rerank depth (and the rest of the run settings), so the gate
+  could not check "same judges", seed 13, the `qwen2.5:7b` generator or the top-50 depth.
+- **E5 compared the manifest with itself** on a push to `main` (the base was the commit being
+  checked), so "append-only" passed trivially.
+- Related fixes in the same two commits (from their messages and the code that resulted): the
+  guardrail decision is now one shared function between `compare-answers` and R2, the evidence is
+  per release, and D1's 97% is integer arithmetic.
+
+The fixes landed in commit `8a66d8c` (compare-answers records the run settings; the guardrail
+decision became one shared function, `paperpilot.evaluation.guardrails.guardrail_status`) and
+`d117f91` (gate fixes: fail closed, per-release evidence, `--all`, exact guardrails). None of them
+changes a threshold.
+
+#### 2. What the gate now reads and does (no threshold changed)
+
+- **`compare-answers --out` records the run settings.** Besides the numbers it writes `seed`
+  (`settings.eval_seed`), `allow_judge_mismatch`, `warnings` and `runs.a` / `runs.b`, each with:
+  `subset`, `sample`, `seed`, `llm_model`, `judge_model`, `prompt_versions`, `k`, `search_mode`,
+  `retriever`, `model_digest`, `reranker`, `reranker_digest`, `chunks_digest`, `cache_only`,
+  `rerank_candidates` and `live_calls` (the live generation calls in the compared context).
+- **R0** checks, for **both** sides: subset `confirm`, `sample` 339, prompt versions
+  `rag-v1` / `correct-v2` / `faithful-v2`, `k` 5, search mode `dense`, generator
+  `ollama_chat/qwen2.5:7b`, the recorded retriever and reranker equal to the release's, and
+  `rerank_candidates` 50 on B (none on A). It also requires: the **same judge model on both
+  sides**, `allow_judge_mismatch` false, **no warnings**, context `retrieved`, 339 paired questions,
+  126 papers, and run folder names equal to the Part 4 names of these runs (see section 4).
+- **R1** additionally requires the compare seed and both runs' seeds to equal **13**, 10,000
+  resamples, and the primary metric `n` to be **339** scored pairs. A `NaN` or missing number fails.
+- **R2** decides each guardrail with the **same function** as `compare-answers`, with **no
+  tolerance**, and the result must **equal the status `compare-answers` recorded**. `n/a` fails,
+  except latency when a run was cached (`cache_only` true or zero live calls).
+- **D1** uses integer arithmetic: `100 * matches >= 97 * queries` (868 questions), and the recall
+  difference is taken on the recorded 4-decimal values as `Decimal`. The parity check must be the
+  one against `data/rerank/val/base/ft-minilm.jsonl`, run on CPU against the Qdrant **server** in a
+  container profile (`docker-...`), with the served retriever `base`, reranker `ft-minilm` and
+  50 candidates.
+- **D2** accepts only runs of `/v1/search` with 200 questions and 20 warm-up, a recorded load
+  average, and the same served block as D1. A run with errors is a rerun and does not count; there
+  must be exactly three runs without errors and at most two reruns.
+- **E2 chains more than the reranker digest.** The reranker digest must be equal across: the
+  release, the Part 6 selection file, the Part 6 final-test file, the confirm run B, and the
+  digest the service reported in D1 and in every error-free D2 run. The **chunks digest** must be
+  equal across confirm A, confirm B, D1 and D2. The **retriever id** must equal the release's,
+  compared **without the `@unpinned` suffix**. **Disclosure: the retriever weights themselves are
+  not pinned**; the service adds `@unpinned` to a stock model id because it has no weight digest
+  for it. E2 shows that the same retriever *name* was used throughout, not that the same
+  *weights* were.
+- **E3 also freezes two Part 6 files.** `metrics/reranker_selection.json` and
+  `metrics/reranker/final_test.json` must be **unchanged since the protocol commit** (and present in
+  it), in addition to each Part 8 evidence file being first committed after the protocol commit.
+- **M2 is stricter:** the final-test file must have `split` equal to `test`, `reopened` equal to
+  `false`, the candidate recorded as the winner with the same digest, and CI lower bound > 0.
+- **E5 uses an explicit base.** In CI the gate is given `--base-ref` (the PR base, or the push's
+  `before` commit). A base that resolves to **HEAD** is refused (`missing`, so the verdict is not
+  `pass`). Releases must be unchanged, first and in order, and the base **events must be a prefix**
+  of the current events (append-only).
+- **`release gate --all`** recomputes **every** release in the manifest and every pre-registered
+  proposal, fails on any committed gate file that differs from the recomputation, fails on gate
+  files that belong to no release, and fails on a `fail` or `incomplete` verdict of the production
+  release only.
+
+#### 3. Evidence paths are per release (supersedes the unnumbered names above)
+
+The evidence of release `r2` lives at:
+
+| File | Used by |
+|---|---|
+| `metrics/release/r2/confirm_answers.json` | R0, R1, R2, E2 (the `compare-answers --out` file) |
+| `metrics/release/r2/parity-docker-cpu-release.json` | D1, E2 |
+| `metrics/release/r2/bench-docker-cpu-release.json` | D2, E2 |
+| `metrics/release/r2/diag-threads.json` | T0 |
+| `metrics/release/r2/gate.json` | the gate file of `r2` (`r1` has `metrics/release/r1/gate.json`) |
+
+This **supersedes** these sentences of the original text, which name no evidence path of their own
+or use the old gate-file names: the Goal's "a per-release `r<n>-gate.json`" and the Outcome rule's
+"`r2-gate.json` records which rule failed". Read both as **`metrics/release/r<n>/gate.json`**
+from now on. `metrics/release_gate.json` (the production release's gate) is unchanged.
+
+#### 4. The two confirm runs and the comparison
+
+A = `r1` (the base retriever, no reranker). B = `r2` (the base retriever plus the `ft-minilm`
+reranker over the top 50). The flags below are from `paperpilot eval answers --help` as coded in
+`src/paperpilot/cli.py`. Settings defaults supply the rest: `rag-v1`, `k=5`, `dense`, `correct-v2`,
+`faithful-v2`, the `qwen2.5:7b` generator, the `llama3.1:8b` judge and `settings.eval_seed` 13.
+
+```bash
+# A = r1: base retriever, no reranker (retrieved context only)
+uv run --extra ml paperpilot eval answers --subset confirm --contexts retrieved \
+    --retriever base --reranker none
+# B = r2: base retriever + ft-minilm over the top 50 (PAPERPILOT_RERANK_CANDIDATES defaults to 50)
+uv run --extra ml paperpilot eval answers --subset confirm --contexts retrieved \
+    --retriever base --reranker ft-minilm
+# the comparison the gate reads
+uv run paperpilot eval compare-answers \
+    val-confirm-rag-v1-k5-dense-retrieved \
+    val-confirm-rag-v1-k5-dense-retrieved-rr_ft-minilm \
+    --context retrieved --out metrics/release/r2/confirm_answers.json
+```
+
+- The run folder names are what `run_name` produces for these settings; the gate accepts the names
+  with or without the `-retrieved` suffix (both contexts or retrieved only).
+- Do **not** pass `--cache-only`, `--allow-judge-mismatch`, `--sample`, `-k`, `--mode`,
+  `--prompt-version`, `--judge-version` or `--faithful-version`, and do not set
+  `PAPERPILOT_LLM_MODEL`, `PAPERPILOT_JUDGE_MODEL` or `PAPERPILOT_EVAL_SEED` to non-default values:
+  each would change what the runs record or their folder names, and the gate would fail R0 or R1.
+- There is **no command-line flag for the rerank depth**. It comes from `settings.rerank_candidates`
+  (default 50), is recorded as `rerank_candidates` in the run's metrics, and is checked by R0.
+
+**TODO: not determined from the code, so not decided here.**
+
+- The exact commands of the **D1 parity run, the D2 back-to-back bench and the T0 thread sweep**
+  that write `parity-docker-cpu-release.json`, `bench-docker-cpu-release.json` and
+  `diag-threads.json` (including how `load_average` and the `back_to_back` list are recorded).
+  They must be added to this amendment, or a further one, before those runs.
+- Which judge model the owner will use for both confirm runs: the commands above use the Settings
+  default (`ollama_chat/llama3.1:8b`); the gate only requires it to be the same on both sides.
+
+#### 5. Operating constraints
+
+- **Merge the PR with a merge commit only.** A squash or rebase merge rewrites the protocol commit
+  and the evidence commits into new SHAs. E3 (evidence committed after the protocol commit) and the
+  drift check (the gate files are recomputed on those SHAs) would then break.
+- **The CI `gate` job needs `fetch-depth: 0`** (the gate refuses a shallow clone, because it
+  cannot find the protocol commit), **the dev dependencies** (PyYAML, which E6 uses to read
+  `dvc.lock`) and **`--base-ref`** (the PR base, or the push's `before`). The CI rework has not
+  been done yet, so this describes what the job must do; it is not yet in `.github/workflows/ci.yml`.
+- **The `release_gate` DVC stage** (`paperpilot release gate --all --write`) **exits 1 on `main`**
+  unless a distinct base exists, because the default base (`origin/main`, then `main`) is then the
+  commit being checked and E5 is `missing`. Run it on a branch, or pass `--base-ref`.
+
+#### 6. Known remaining gaps
+
+- **D2's thread count is checked by hand** until the service reports `torch_threads`; the gate
+  does not read it.
+- **The protocol section's text is not checked for unchanged-since-commit.** The gate finds the
+  protocol commit from the file's first addition, but nothing compares this section's text with
+  that commit. The only guard is review of the diff, which for this file should show additions
+  after `bf66913` and no edited line.
+- **The gate cannot verify the question ranges** (val QASPER 221-320 for T0, 21-220 for D2, with
+  their warm-ups) **or that the three D2 runs were made back to back.** It checks counts (`n` 200,
+  `warmup` 20) and that a load average was recorded.
+- **The recorded settings (seed, judges, generator and so on) are as the tooling wrote them,** not
+  independently audited. E3 and E4 catch a file changed after it was committed, not a file whose
+  contents were wrong when it was written.
+- **The retriever weights are not pinned** (see E2 above).
