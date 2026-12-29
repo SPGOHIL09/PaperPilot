@@ -1,9 +1,22 @@
 name: CI
 
+# Part 8 (docs/parts/08-promotion-ci.md): check, gate, docker (C1 + e2e) on every PR and push;
+# publish (private GHCR image, e2e by digest, retag :main) only on pushes to main or a manual run.
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Least privilege by default; only `publish` adds packages: write.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Superseded PR runs are cancelled; main runs are never cancelled so :main retags stay ordered.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -24,10 +37,54 @@ jobs:
       - name: Test
         run: uv run pytest
 
-  docker:
-    # Protocol C1/C2: the amd64 image builds, is small enough, runs as non-root, and the compose
-    # stack answers /health (and /ready 503) with an empty bundle.
+  gate:
+    # Recompute the release gate from the committed evidence and fail on a fail / incomplete
+    # production verdict or on drift of the committed gate files. No ml extra, no secrets.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the gate refuses a shallow clone (E3 needs the protocol commit)
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install dependencies (dev group, PyYAML via dvc, for E6)
+        run: uv sync --locked
+      - name: Base ref for E5
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          case "$EVENT_NAME" in
+            pull_request) base=$PR_BASE_SHA ;;
+            push) base=$PUSH_BEFORE ;;
+            *) base= ;;
+          esac
+          if [ -z "$base" ] || [ "$base" = "$zero" ]; then
+            base=$(git rev-parse HEAD^1)
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "$base" || git fetch --no-tags origin main
+          fi
+          git cat-file -e "${base}^{commit}"
+          echo "base ref: $base"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+      - name: Release gate
+        env:
+          BASE_REF: ${{ steps.base.outputs.sha }}
+        run: uv run paperpilot release gate --all --base-ref "$BASE_REF" --summary "$GITHUB_STEP_SUMMARY"
+
+  docker:
+    # Protocol C1/C2/C3: the amd64 image builds, is small enough, runs as non-root, the compose
+    # stack answers /health (and /ready 503) with an empty bundle, and the e2e script passes.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     env:
       IMAGE: paperpilot-api:dev
       MAX_BYTES: "2000000000"  # C1: fail above 2.0 GB
@@ -43,7 +100,9 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ env.IMAGE }}
-          build-args: GIT_COMMIT=${{ github.sha }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Image size
@@ -68,7 +127,9 @@ jobs:
           echo "uid: $uid"
           test "$uid" = "10001"
       - name: Compose config
-        run: docker compose config -q
+        run: |
+          docker compose version  # the e2e override uses `!reset` (Compose >= 2.24)
+          docker compose config -q
       - name: Compose smoke (empty bundle, not strict)
         env:
           PAPERPILOT_BUNDLE_DIR: ${{ runner.temp }}/empty-bundle
@@ -105,3 +166,77 @@ jobs:
       - name: Tear down
         if: always()
         run: docker compose down -v --remove-orphans
+      - name: End-to-end (fixture corpus, C3)
+        run: bash docker/ci-e2e.sh
+
+  publish:
+    # Built once, pushed by sha tag, e2e-tested by digest, then promoted to :main by retagging.
+    needs: [check, gate, docker]
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image name
+        id: name
+        run: |
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/paperpilot-api"
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=$repo:sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push (amd64, sha tag)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/api.Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: true
+          sbom: true
+          tags: ${{ steps.name.outputs.sha_tag }}
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+            IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+      - name: Pull by digest
+        env:
+          REPO: ${{ steps.name.outputs.repo }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          test -n "$DIGEST"
+          docker pull --platform linux/amd64 "$REPO@$DIGEST"
+      - name: End-to-end on the pushed image (by digest, C3)
+        env:
+          IMAGE: ${{ steps.name.outputs.repo }}@${{ steps.build.outputs.digest }}
+        run: bash docker/ci-e2e.sh
+      - name: Retag :main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REPO: ${{ steps.name.outputs.repo }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create -t "$REPO:main" "$REPO@$DIGEST"
+      - name: Summary
+        if: always()
+        env:
+          REPO: ${{ steps.name.outputs.repo }}
+          SHA_TAG: ${{ steps.name.outputs.sha_tag }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          RETAGGED: ${{ steps.build.outcome == 'success' && job.status == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          {
+            echo "### Published image"
+            echo "- image: \`$REPO\`"
+            echo "- digest: \`${DIGEST:-none}\`"
+            echo "- tags: \`$SHA_TAG\`"
+            if [ "$RETAGGED" = "true" ]; then echo "- retagged: \`$REPO:main\`"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
