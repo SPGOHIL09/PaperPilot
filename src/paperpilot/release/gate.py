@@ -337,6 +337,20 @@ def evaluate_all(
     return [_gate_one(rf, rid, repo_root, git, protocol, e5) for rid in ids]
 
 
+def write_outputs(repo_root: Path, result: GateResult, only: str | None = None) -> list[str]:
+    """Write `result.to_json()` to its outputs (or only to `only`, one of them); return the
+    repo-relative paths written."""
+    written = []
+    for rel in result.outputs():
+        if only is not None and rel != only:
+            continue
+        path = repo_root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(result.to_json(), encoding="utf-8")
+        written.append(rel)
+    return written
+
+
 def orphan_gate_files(repo_root: Path, results: list[GateResult]) -> list[str]:
     """Gate files under metrics/release/ that belong to no evaluated release or proposal."""
     expected = {p for r in results for p in r.outputs()}

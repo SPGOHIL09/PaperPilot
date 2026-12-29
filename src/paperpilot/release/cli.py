@@ -1,7 +1,8 @@
-"""`paperpilot release ...` (Part 8): the gate and the manifest view.
+"""`paperpilot release ...` (Part 8): the gate, promote / rollback, sync-registry and the
+manifest view.
 
-Light: no torch, no MLflow, no network. The repository root comes from git
-(`rev-parse --show-toplevel`); the manifest must be its configs/release.json.
+Light: no torch, no network; MLflow is imported only when `sync-registry` runs. The repository
+root comes from git (`rev-parse --show-toplevel`); the manifest must be its configs/release.json.
 """
 
 from pathlib import Path
@@ -11,7 +12,9 @@ import typer
 
 from paperpilot.config import get_settings
 from paperpilot.release import gate as gate_mod
+from paperpilot.release import promote as promote_mod
 from paperpilot.release.evidence import GitError, SubprocessGit
+from paperpilot.release.registry import MlflowRegistry, RegistryError, sync_registry
 from paperpilot.release.runtime import production_release
 from paperpilot.release.schema import ReleaseError, load_release_file
 
@@ -29,18 +32,38 @@ def _release_file() -> Path:
     return path
 
 
+def _repo() -> tuple[Path, SubprocessGit, Path]:
+    """(repository root, git on it, the manifest path)."""
+    configured = _release_file()
+    root = SubprocessGit(Path.cwd()).toplevel()
+    return root, SubprocessGit(root), configured if configured.is_absolute() else root / configured
+
+
+def _echo_checks(result: gate_mod.GateResult) -> None:
+    for c in sorted(result.checks, key=lambda c: c.id):
+        typer.echo(f"{result.release} {c.id:3} {c.status:8} {c.detail}")
+    typer.echo(f"verdict for {result.release}: {result.verdict}")
+
+
+BaseRef = Annotated[
+    str | None,
+    typer.Option(help="Git ref of the base for E5 (CI: the PR base or the push's before)."),
+]
+Reason = Annotated[str, typer.Option(help="Why (recorded in the release and the event).")]
+
+
 def _sync(root: Path, results: list[gate_mod.GateResult], write: bool) -> list[str]:
     """Write each result's gate files, or return those that differ from the recomputation."""
     drift = []
     for result in results:
+        if write:
+            for rel in gate_mod.write_outputs(root, result):
+                typer.echo(f"wrote {rel}")
+            continue
         text = result.to_json()
         for rel in result.outputs():
             path = root / rel
-            if write:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
-                typer.echo(f"wrote {rel}")
-            elif not path.is_file() or path.read_text(encoding="utf-8") != text:
+            if not path.is_file() or path.read_text(encoding="utf-8") != text:
                 drift.append(rel)
     return drift
 
@@ -62,10 +85,7 @@ def gate(
             "on a fail / incomplete verdict of the production release only.",
         ),
     ] = False,
-    base_ref: Annotated[
-        str | None,
-        typer.Option(help="Git ref of the base for E5 (CI: the PR base or the push's before)."),
-    ] = None,
+    base_ref: BaseRef = None,
     base_release: Annotated[
         Path | None,
         typer.Option(help="Base manifest file for E5 (instead of --base-ref)."),
@@ -79,11 +99,8 @@ def gate(
     if all_releases and release is not None:
         typer.echo("Error: --all and --release exclude each other", err=True)
         raise typer.Exit(1)
-    configured = _release_file()
     try:
-        root = SubprocessGit(Path.cwd()).toplevel()
-        git = SubprocessGit(root)
-        release_file = configured if configured.is_absolute() else root / configured
+        root, git, release_file = _repo()
         if all_releases:
             results = gate_mod.evaluate_all(release_file, root, git, base_release, base_ref)
         else:
@@ -93,9 +110,7 @@ def gate(
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from None
     for result in results:
-        for c in sorted(result.checks, key=lambda c: c.id):
-            typer.echo(f"{result.release} {c.id:3} {c.status:8} {c.detail}")
-        typer.echo(f"verdict for {result.release}: {result.verdict}")
+        _echo_checks(result)
         if summary is not None:
             with summary.open("a", encoding="utf-8") as f:
                 f.write(result.summary_markdown())
@@ -108,6 +123,76 @@ def gate(
     judged = [r for r in results if r.production in (None, r.release)] if all_releases else results
     if drift or orphans or any(r.verdict in ("fail", "incomplete") for r in judged):
         raise typer.Exit(1)
+
+
+@release_app.command("promote")
+def promote(
+    reranker: Annotated[str, typer.Option(help="Reranker of the proposal.")],
+    release_id: Annotated[str, typer.Option("--id", help="The proposal's release id (rN).")],
+    reason: Reason,
+    retriever: Annotated[str, typer.Option(help="Retriever of the proposal.")] = "base",
+    base_ref: BaseRef = None,
+) -> None:
+    """Gate a pre-registered proposal; only on pass append it to the manifest and make it
+    production. Otherwise write only its null-result gate file and exit 1."""
+    try:
+        root, git, release_file = _repo()
+        out = promote_mod.promote(
+            release_file, release_id, retriever, reranker, reason, root, git, base_ref
+        )
+    except (ReleaseError, promote_mod.PromoteError, GitError, gate_mod.GateError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1) from None
+    _echo_checks(out.result)
+    for rel in out.written:
+        typer.echo(f"wrote {rel}")
+    if not out.changed:
+        blocking = [c for c in out.result.checks if c.blocking and c.status != "pass"]
+        for c in sorted(blocking, key=lambda c: c.id):
+            typer.echo(f"Error: {c.id} {c.status}: {c.detail}", err=True)
+        typer.echo(f"Error: {release_id} not promoted ({out.result.verdict})", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"promoted {release_id}: production is now {release_id}")
+
+
+@release_app.command("rollback")
+def rollback(
+    to: Annotated[str, typer.Option(help="An existing release (baseline or a recorded pass).")],
+    reason: Reason,
+    base_ref: BaseRef = None,
+) -> None:
+    """Move production to an existing release (not re-gated) and rewrite its release_gate.json."""
+    try:
+        root, git, release_file = _repo()
+        out = promote_mod.rollback(release_file, to, reason, root, git, base_ref)
+    except (ReleaseError, promote_mod.PromoteError, GitError, gate_mod.GateError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1) from None
+    for rel in out.written:
+        typer.echo(f"wrote {rel}")
+    if out.result.verdict not in ("baseline", "pass"):
+        typer.echo(
+            f"Warning: {to} now recomputes to {out.result.verdict} ({out.result.failed}); "
+            "`release gate --all` will fail until this is fixed",
+            err=True,
+        )
+    typer.echo(f"rolled back: production is now {to}")
+
+
+@release_app.command("sync-registry")
+def sync_registry_cmd() -> None:
+    """Mirror the production release onto the MLflow registry (alias `production`) and log a
+    run in experiment `release`."""
+    try:
+        root, git, release_file = _repo()
+        rf = load_release_file(release_file)
+        report = sync_registry(rf, root, MlflowRegistry(get_settings()), git.resolve("HEAD"))
+    except (ReleaseError, RegistryError, GitError) as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1) from None
+    for action in report.actions:
+        typer.echo(action)
+    typer.echo(f"synced {report.release} (MLflow run {report.run_id})")
 
 
 @release_app.command("show")

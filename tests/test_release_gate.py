@@ -549,7 +549,7 @@ def invoke(*args: str) -> Any:
 def test_cli_registered() -> None:
     group = typer.main.get_command(app)
     release = group.commands["release"]  # type: ignore[attr-defined]
-    assert set(release.commands) == {"gate", "show"}
+    assert set(release.commands) == {"gate", "promote", "rollback", "sync-registry", "show"}
 
 
 def test_cli_gate_write_then_check(cli_repo: Path) -> None:
