@@ -46,7 +46,7 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "no digest recorded in ['reranker: confirm B', 'reranker: D1', 'reranker: D2', 'retriever: D1', 'retriever: D2', 'chunks: confirm A', 'chunks: confirm B', 'chunks: D1', 'chunks: D2']; retriever weights are not pinned: its id is compared without '@unpinned'",
+      "detail": "no digest recorded in ['reranker: D1', 'reranker: D2', 'retriever: D1', 'retriever: D2', 'chunks: D1', 'chunks: D2']; retriever weights are not pinned: its id is compared without '@unpinned'",
       "id": "E2",
       "limit": "one digest per chain",
       "source": null,
@@ -61,7 +61,7 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "0 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
+      "detail": "1 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
       "id": "E3",
       "limit": "Part 8 evidence first committed after the protocol commit; M1 / M2 files frozen",
       "source": null,
@@ -72,13 +72,13 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "proposal: 2 files hashed; they become the release's evidence",
+      "detail": "proposal: 3 files hashed; they become the release's evidence",
       "id": "E4",
       "limit": "recorded sha256 = file sha256",
       "source": null,
       "source_sha256": null,
       "status": "n_a",
-      "value": 2
+      "value": 3
     },
     {
       "blind": false,
@@ -127,7 +127,7 @@
     {
       "blind": true,
       "blocking": true,
-      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "detail": "A and B are the two releases on the same 339 confirm questions, same judges",
       "id": "R0",
       "limit": {
         "a": "r1",
@@ -136,14 +136,14 @@
         "questions": 339
       },
       "source": "metrics/release/r2/confirm_answers.json",
-      "source_sha256": null,
-      "status": "missing",
-      "value": null
+      "source_sha256": "4888a6489f62f87af94d6f063524f31a8f2317cd79ae7c62ae241bc55805b8de",
+      "status": "pass",
+      "value": 339
     },
     {
       "blind": true,
       "blocking": true,
-      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "detail": "B - A 0.1799 >= +0.03, CI lower bound 0.1286 > 0.0; diff is the 4-decimal value compare-answers recorded",
       "id": "R1",
       "limit": {
         "ci_low_above": 0.0,
@@ -153,14 +153,18 @@
         "seed": 13
       },
       "source": "metrics/release/r2/confirm_answers.json",
-      "source_sha256": null,
-      "status": "missing",
-      "value": null
+      "source_sha256": "4888a6489f62f87af94d6f063524f31a8f2317cd79ae7c62ae241bc55805b8de",
+      "status": "pass",
+      "value": {
+        "ci_high": 0.2331,
+        "ci_low": 0.1286,
+        "diff": 0.1799
+      }
     },
     {
       "blind": true,
       "blocking": true,
-      "detail": "metrics/release/r2/confirm_answers.json not found",
+      "detail": "unsupported_answer fail: a=0.1272, b=0.142, value=0.0657 -> FAIL; answer_words_median pass: a=29.0, b=30.0, value=1.0345 -> pass; citation_rate_answered pass: a=0.9957, b=1.0, value=0.0043 -> pass; latency_p95_s pass: a=8.272, b=9.055, value=1.0947 -> pass",
       "id": "R2",
       "limit": {
         "citation_drop_max": 0.05,
@@ -169,9 +173,14 @@
         "words_ratio_max": 1.25
       },
       "source": "metrics/release/r2/confirm_answers.json",
-      "source_sha256": null,
-      "status": "missing",
-      "value": null
+      "source_sha256": "4888a6489f62f87af94d6f063524f31a8f2317cd79ae7c62ae241bc55805b8de",
+      "status": "fail",
+      "value": {
+        "answer_words_median": "pass",
+        "citation_rate_answered": "pass",
+        "latency_p95_s": "pass",
+        "unsupported_answer": "fail"
+      }
     },
     {
       "blind": true,
@@ -204,10 +213,13 @@
     }
   },
   "evidence": {
+    "metrics/release/r2/confirm_answers.json": "4888a6489f62f87af94d6f063524f31a8f2317cd79ae7c62ae241bc55805b8de",
     "metrics/reranker/final_test.json": "a7fb07fdb8b65aa0cc9740ff1875aaa6675b682e96e844d2d04f766f8dd5ca00",
     "metrics/reranker_selection.json": "7e26ab3bdd1630b990acc3e29feb6a154eff2b75a9f137b84b239541f1606097"
   },
-  "failed": [],
+  "failed": [
+    "R2"
+  ],
   "known_before_protocol": [
     "M1",
     "M2"
@@ -215,5 +227,5 @@
   "protocol_commit": "bf66913fb03387ee29539d0314f4fb88a0280dfc",
   "release": "r2",
   "schema": "gate-v1",
-  "verdict": "incomplete"
+  "verdict": "fail"
 }
