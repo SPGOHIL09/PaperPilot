@@ -27,15 +27,18 @@ from typing import Any, cast
 
 from paperpilot.config import Settings
 from paperpilot.evaluation.answer_eval import DEFAULT_RUN, answers_path, run_dir, run_name
+from paperpilot.evaluation.guardrails import (
+    MAX_CITATION_DROP,
+    MAX_LATENCY_RATIO,
+    MAX_UNSUPPORTED_INCREASE,
+    MAX_WORDS_RATIO,
+    guardrail_status,
+)
 from paperpilot.evaluation.metrics import paired_bootstrap_diff
 from paperpilot.evaluation.pipeline import _p95
 
 PRIMARY = "correctness_strict"
 N_RESAMPLES = 10_000
-MAX_UNSUPPORTED_INCREASE = 0.05  # upper CI of the B - A difference
-MAX_WORDS_RATIO = 1.25
-MAX_CITATION_DROP = 0.05
-MAX_LATENCY_RATIO = 2.0
 
 
 # `<split>-<set>-<prompt>-k<k>-<mode>`, then the suffixes of what differs from DEFAULT_RUN.
@@ -123,6 +126,36 @@ def run_reranker(meta: dict[str, Any] | None) -> str | None:
 
 
 JUDGE_FIELDS = ("judge_model", "correct_prompt_version", "faithful_prompt_version")
+# What `compare-answers --out` records about each run (from its metrics JSON), so the Part 8
+# gate can check how both runs were made.
+RUN_FIELDS = (
+    "subset",
+    "sample",
+    "seed",
+    "llm_model",
+    "judge_model",
+    "prompt_versions",
+    "k",
+    "search_mode",
+    "retriever",
+    "model_digest",
+    "reranker",
+    "reranker_digest",
+    "rerank_candidates",
+    "chunks_digest",
+    "cache_only",
+)
+
+
+def run_summary(meta: dict[str, Any] | None, context: str) -> dict[str, Any] | None:
+    """`RUN_FIELDS` of a run's metrics (None where absent) plus `live_calls`, its live
+    generation calls in `context`; None if the run has no metrics file."""
+    if meta is None:
+        return None
+    summary = {name: meta.get(name) for name in RUN_FIELDS}
+    latency = (meta.get("latency") or {}).get(context) or {}
+    summary["live_calls"] = latency.get("live_calls")
+    return summary
 
 
 def check_comparable(
@@ -249,50 +282,40 @@ def compare_runs(
     p95_a = _p95(_latencies(side_a, context))
     p95_b = _p95(_latencies(side_b, context))
 
-    def check(ok: bool | None) -> str:
-        return "n/a" if ok is None else ("pass" if ok else "FAIL")
-
+    words_ratio = round(median_b / median_a, 4) if median_a and median_b is not None else None
+    cite_diff = None if cite_a is None or cite_b is None else round(cite_b - cite_a, 4)
+    latency_ratio = round(p95_b / p95_a, 4) if p95_a and p95_b is not None else None
+    # (a, b, value, rule); the status comes from guardrails.guardrail_status (shared with Part 8)
+    recorded: dict[str, tuple[Any, Any, Any, str]] = {
+        "unsupported_answer": (
+            unsupported["a"],
+            unsupported["b"],
+            unsupported["ci_high"],
+            f"upper CI of B - A < +{MAX_UNSUPPORTED_INCREASE}",
+        ),
+        "answer_words_median": (
+            median_a,
+            median_b,
+            words_ratio,
+            f"B <= {MAX_WORDS_RATIO}x A (answered rows)",
+        ),
+        "citation_rate_answered": (cite_a, cite_b, cite_diff, f"B - A >= -{MAX_CITATION_DROP}"),
+        "latency_p95_s": (
+            p95_a,
+            p95_b,
+            latency_ratio,
+            f"B <= {MAX_LATENCY_RATIO}x A (live calls only)",
+        ),
+    }
     guardrails: dict[str, dict[str, Any]] = {
-        "unsupported_answer": {
-            "a": unsupported["a"],
-            "b": unsupported["b"],
-            "value": unsupported["ci_high"],
-            "rule": f"upper CI of B - A < +{MAX_UNSUPPORTED_INCREASE}",
-            "status": check(
-                None
-                if unsupported["ci_high"] is None
-                else unsupported["ci_high"] < MAX_UNSUPPORTED_INCREASE
-            ),
-        },
-        "answer_words_median": {
-            "a": median_a,
-            "b": median_b,
-            "value": round(median_b / median_a, 4) if median_a and median_b is not None else None,
-            "rule": f"B <= {MAX_WORDS_RATIO}x A (answered rows)",
-            "status": check(
-                None
-                if median_a is None or median_b is None
-                else median_b <= MAX_WORDS_RATIO * median_a
-            ),
-        },
-        "citation_rate_answered": {
-            "a": cite_a,
-            "b": cite_b,
-            "value": None if cite_a is None or cite_b is None else round(cite_b - cite_a, 4),
-            "rule": f"B - A >= -{MAX_CITATION_DROP}",
-            "status": check(
-                None if cite_a is None or cite_b is None else cite_b >= cite_a - MAX_CITATION_DROP
-            ),
-        },
-        "latency_p95_s": {
-            "a": p95_a,
-            "b": p95_b,
-            "value": round(p95_b / p95_a, 4) if p95_a and p95_b is not None else None,
-            "rule": f"B <= {MAX_LATENCY_RATIO}x A (live calls only)",
-            "status": check(
-                None if not p95_a or p95_b is None else p95_b <= MAX_LATENCY_RATIO * p95_a
-            ),
-        },
+        name: {
+            "a": a,
+            "b": b,
+            "value": value,
+            "rule": rule,
+            "status": guardrail_status(name, a, b, value if name == "unsupported_answer" else None),
+        }
+        for name, (a, b, value, rule) in recorded.items()
     }
     yes_no = {
         name: {

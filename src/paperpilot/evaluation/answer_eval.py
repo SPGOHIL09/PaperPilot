@@ -619,6 +619,8 @@ def run_answer_eval(
         "model_digest": retriever_info(settings)["model_digest"],
         "reranker": reranker,
         "reranker_digest": reranker_digest,
+        # candidates the reranker sees (settings.rerank_candidates); None without a reranker
+        "rerank_candidates": None if reranker == NONE else settings.rerank_candidates,
         "chunks_digest": chunks_digest,
         "cache_only": cache_only,
         "retrieval_hit_rate": round(sum(hits) / len(hits), 4),

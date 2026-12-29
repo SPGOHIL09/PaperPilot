@@ -662,9 +662,16 @@ def eval_compare_answers(
         raise typer.Exit(1) from None
     for warning in warnings:
         typer.echo(f"WARNING: {warning}", err=True)
-    result = {
+    header: dict[str, Any] = {
         "run_a": str(path_a),
         "run_b": str(path_b),
+        "seed": settings.eval_seed,
+        "allow_judge_mismatch": allow_judge_mismatch,
+        "warnings": warnings,
+        "runs": {
+            "a": answer_compare.run_summary(meta_a, context),
+            "b": answer_compare.run_summary(meta_b, context),
+        },
         "retriever": {
             "a": answer_compare.run_retriever(meta_a),
             "b": answer_compare.run_retriever(meta_b),
@@ -673,7 +680,8 @@ def eval_compare_answers(
             "a": answer_compare.run_reranker(meta_a),
             "b": answer_compare.run_reranker(meta_b),
         },
-    } | result
+    }
+    result = header | result
     retr = result["retriever"]
     typer.echo(f"retriever: A={retr['a'] or 'unknown'}, B={retr['b'] or 'unknown'}")
     rr = result["reranker"]

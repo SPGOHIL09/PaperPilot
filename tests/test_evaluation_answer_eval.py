@@ -411,6 +411,7 @@ def test_reranked_run_never_writes_the_dvc_outputs(
     hub, revision = HUB_RERANKERS["ms-minilm"]
     assert stats["run"] == "val-baseline-rag-v1-k5-dense-rr_ms-minilm"
     assert stats["reranker"] == "ms-minilm" and stats["reranker_digest"] == f"{hub}@{revision}"
+    assert stats["rerank_candidates"] == rr.rerank_candidates == 50  # Part 8 records the depth
     assert not (settings.metrics_dir / "eval_answers.json").exists()
     assert not (settings.rag_dir / "answers_val.jsonl").exists()
     assert (settings.rag_dir / "runs" / stats["run"] / "metrics.json").exists()
@@ -420,6 +421,7 @@ def test_reranked_run_never_writes_the_dvc_outputs(
     default = answer_eval.run_answer_eval(settings, "val", rag=rag(settings), judge_llm=FakeJudge())
     assert default["run"] == "val-baseline-rag-v1-k5-dense"  # unchanged by Part 6
     assert default["reranker"] == "none" and default["reranker_digest"] is None
+    assert default["rerank_candidates"] is None
     assert (settings.metrics_dir / "eval_answers.json").exists()
 
 

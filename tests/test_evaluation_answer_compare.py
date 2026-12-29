@@ -261,6 +261,12 @@ def test_compare_answers_reports_retrievers_and_writes_json(
     assert saved["retriever"] == {"a": "base", "b": "ft-v1"}
     assert saved["reranker"] == {"a": "none", "b": "ms-minilm"}
     assert "correctness_strict" in saved["primary"] and "guardrails" in saved
+    # Part 8: how each run was made, for the release gate (additive fields)
+    assert saved["seed"] == settings.eval_seed == 13
+    assert saved["allow_judge_mismatch"] is False and saved["warnings"] == []
+    assert set(saved["runs"]["a"]) == {*answer_compare.RUN_FIELDS, "live_calls"}
+    assert saved["runs"]["b"]["reranker"] == "ms-minilm"
+    assert saved["runs"]["a"]["llm_model"] == "ollama_chat/qwen2.5:7b"
 
 
 def test_compare_answers_cli_reports_value_errors_cleanly(
@@ -277,3 +283,37 @@ def test_compare_answers_cli_reports_value_errors_cleanly(
     same = str(tmp_path / "a.jsonl")
     oracle = CliRunner().invoke(app, [*args[:2], same, same, "--context", "oracle"])
     assert oracle.exit_code == 1 and "has no 'oracle' context" in oracle.stderr
+
+
+def test_run_summary() -> None:
+    full = meta(cache_only=False, rerank_candidates=50, latency={"retrieved": {"live_calls": 7}})
+    summary = answer_compare.run_summary(full, "retrieved")
+    assert summary is not None
+    assert summary["live_calls"] == 7 and summary["rerank_candidates"] == 50
+    assert summary["subset"] is None  # absent fields are None, not dropped
+    assert answer_compare.run_summary(meta(), "oracle")["live_calls"] is None  # type: ignore[index]
+    assert answer_compare.run_summary(None, "retrieved") is None
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "status"),
+    [
+        (0.9, 0.85, "pass"),
+        (0.5006, 0.4506, "FAIL"),  # a drop of exactly 0.05 in decimals, not in floats
+        (0.9, 0.8499, "FAIL"),
+    ],
+)
+def test_citation_guardrail_matches_the_shared_decision(a: float, b: float, status: str) -> None:
+    from paperpilot.evaluation.guardrails import guardrail_status
+
+    assert guardrail_status("citation_rate_answered", a, b, None) == status
+
+
+def test_guardrail_status_unknown_and_na() -> None:
+    from paperpilot.evaluation.guardrails import guardrail_status
+
+    assert guardrail_status("latency_p95_s", 0.0, 1.0, None) == "n/a"
+    assert guardrail_status("unsupported_answer", None, None, None) == "n/a"
+    assert guardrail_status("answer_words_median", 10.0, None, None) == "n/a"
+    with pytest.raises(ValueError, match="unknown"):
+        guardrail_status("nope", 1.0, 1.0, None)
