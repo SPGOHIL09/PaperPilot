@@ -91,6 +91,8 @@
     const dl = el("dl", { cls: "models" });
     row(dl, "App", `${info.app.version}${info.app.git_commit ? " (" + short(info.app.git_commit) + ")" : ""}`);
     row(dl, "Device", info.device);
+    const rel = info.release;
+    row(dl, "Release", rel ? rel.id + (rel.overrides.length ? ` (overridden: ${rel.overrides.join(", ")})` : "") : "none");
     const r = info.retriever;
     row(dl, "Retriever", `${r.name} [${r.label}]`);
     row(dl, "Embedding model", `${r.embedding_model} (digest ${short(r.model_digest || r.weights_sha256)})`);

@@ -2,6 +2,16 @@
 
 `load_service(settings)` loads, in order (seconds per step in `ModelsResponse.app.startup_s`):
 
+0. **release and threads** (Part 8): the release file (`release_path`) decides the retriever and
+   reranker with `release.runtime.effective_models` (explicit env > the release's production
+   entry > the Settings defaults). A missing file at the default path is ignored (Part 7
+   behaviour); an explicitly set one that is missing, or an invalid one, always raises
+   `StartupError`, strict or not. A bundle's release.json that differs from the image's
+   configs/release.json raises with `serve_strict` (else a warning). When the served name is
+   the release's and no expected digest is set, the release's sha256 digest becomes the
+   expected digest (a stock hub retriever has none). `serve_torch_threads` caps torch's
+   threads before any model loads.
+   `is_default` (label "default") means the released model; "candidate" an env override.
 1. **retriever**: embedded Qdrant (a folder) uses `indexing.pipeline.load_retriever`, the same
    object the CLI uses. A Qdrant server URL keeps the URL and the collection `papers` (base) or
    `papers-<name>`; the manifest is read from the collection metadata (none = an unfinished
@@ -22,6 +32,7 @@ Problem messages never contain configured secrets.
 """
 
 import importlib.metadata
+import importlib.util
 import json
 import logging
 import os
@@ -46,10 +57,12 @@ from paperpilot.indexing.embed import Encoder
 from paperpilot.indexing.schema import Chunk
 from paperpilot.indexing.search import Hit, Retriever, SearchMode
 from paperpilot.indexing.store import open_qdrant
+from paperpilot.release.runtime import EffectiveModels, effective_models, production_release
+from paperpilot.release.schema import SHA256_HEX, ReleaseError, file_sha256, load_release_file
 from paperpilot.reranking import names as reranker_names
 from paperpilot.reranking.model import Reranker, load_reranker
 from paperpilot.serving import qdrant
-from paperpilot.serving.bundle import git_commit
+from paperpilot.serving.bundle import BUNDLE_JSON, BUNDLE_RELEASE, git_commit
 from paperpilot.serving.errors import NotReady
 from paperpilot.serving.llm import RateLimitedLLM, RateLimiter, StreamingLiteLLM
 from paperpilot.serving.redact import redact, secrets_of
@@ -57,6 +70,7 @@ from paperpilot.serving.schemas import (
     AppInfo,
     ModelsResponse,
     PaperInfo,
+    ReleaseInfo,
     RerankerInfo,
     RetrieverInfo,
     SearchRequest,
@@ -127,6 +141,128 @@ def probe_ollama(settings: Settings) -> tuple[bool | None, str | None]:
             return True, str(digest) if digest else None
     log.warning("Ollama is reachable but has no model %r; run `ollama pull %s`", name, name)
     return True, None
+
+
+def _import_torch() -> Any | None:
+    """torch, or None without the `ml` extra."""
+    if importlib.util.find_spec("torch") is None:
+        return None
+    return importlib.import_module("torch")
+
+
+def apply_torch_threads(threads: int | None) -> int | None:
+    """Cap torch's intra-op threads at `threads` (None: torch's default); the effective count,
+    or None when torch is not installed."""
+    torch = _import_torch()
+    if torch is None:
+        if threads is not None:
+            log.warning("serve_torch_threads=%d ignored: torch is not installed", threads)
+        return None
+    if threads is not None:
+        torch.set_num_threads(threads)
+    return int(torch.get_num_threads())
+
+
+# ---------- release (Part 8) ----------
+
+
+def release_path(settings: Settings) -> Path | None:
+    """The release file to read: `<bundle>/release.json` when serving from a bundle (the data
+    folder sits in a folder holding `bundle.json`) and `release_file` was not set explicitly,
+    else `settings.release_file` (None: releases are ignored)."""
+    if "release_file" not in settings.model_fields_set:
+        root = settings.data_dir.parent
+        if (root / BUNDLE_JSON).is_file() and (root / BUNDLE_RELEASE).is_file():
+            return root / BUNDLE_RELEASE
+    return settings.release_file
+
+
+@dataclass(frozen=True)
+class _Release:
+    models: EffectiveModels
+    released: EffectiveModels  # what the release (or, without one, the Settings defaults) names
+    info: ReleaseInfo | None
+    expected_embedder: str | None  # sha256 digests from the release, None: no check added
+    expected_reranker: str | None
+
+
+def _production_of(path: Path) -> str:
+    try:
+        return repr(load_release_file(path).production)
+    except ReleaseError:
+        return "none (invalid)"
+
+
+def _check_image_release(settings: Settings, bundle_release: Path, bundle_sha: str) -> None:
+    """Serving from a bundle with the default `release_file` (the image's configs/release.json)
+    also present: the two must be the same file. A difference (another `production` or other
+    bytes) raises StartupError with `serve_strict`, else is logged; the bundle's is served."""
+    image = settings.release_file
+    if image is None or not image.is_file():
+        return
+    try:
+        if file_sha256(image) == bundle_sha:
+            return
+    except OSError as exc:
+        raise StartupError(_redact(f"release: {exc}", settings)) from exc
+    message = _redact(
+        f"release: the bundle's {bundle_release} (production {_production_of(bundle_release)}) "
+        f"differs from {image} (production {_production_of(image)}): serving the bundle's; "
+        "rebuild the bundle from this release or set PAPERPILOT_RELEASE_FILE explicitly",
+        settings,
+    )
+    if settings.serve_strict:
+        raise StartupError(message)
+    log.warning("%s", message)
+
+
+def resolve_release(settings: Settings) -> _Release:
+    """Effective models, released models and expected digests for `settings`.
+
+    StartupError (strict or not) for an unreadable or invalid release file, or an explicitly
+    set `release_file` that does not exist (only the default path may be missing). Serving
+    from a bundle, see `_check_image_release`."""
+    path = release_path(settings)
+    rf = None
+    sha = ""
+    if path is not None and path.exists():
+        try:
+            rf = load_release_file(path)
+            sha = file_sha256(path)
+        except (ReleaseError, OSError) as exc:
+            raise StartupError(_redact(f"release: {exc}", settings)) from exc
+        if path != settings.release_file:  # the bundle's release.json (see `release_path`)
+            _check_image_release(settings, path, sha)
+    elif path is not None and "release_file" in settings.model_fields_set:
+        raise StartupError(
+            _redact(f"release: PAPERPILOT_RELEASE_FILE is set but {path} does not exist", settings)
+        )
+    elif path is not None:
+        log.warning("no release file at %s: serving the Settings models", path)
+    models = effective_models(settings.model_fields_set, settings.retriever, settings.reranker, rf)
+    if rf is None:
+        released = EffectiveModels(DEFAULT_RETRIEVER, DEFAULT_RERANKER, "default")
+        return _Release(models, released, None, None, None)
+    prod = production_release(rf)
+    released = effective_models(frozenset(), DEFAULT_RETRIEVER, DEFAULT_RERANKER, rf)
+    overrides: list[Literal["retriever", "reranker"]] = []
+    if models.retriever != released.retriever:
+        overrides.append("retriever")
+    if models.reranker != released.reranker:
+        overrides.append("reranker")
+
+    def expected(served: str, ref_name: str | None, digest: str | None) -> str | None:
+        ok = served == ref_name and digest is not None and SHA256_HEX.match(digest)
+        return digest if ok else None
+
+    rr = prod.reranker
+    return _Release(
+        models,
+        released,
+        ReleaseInfo(id=rf.production, file_sha256=sha, overrides=overrides),
+        expected(models.retriever, prod.retriever.name, prod.retriever.model_digest),
+        expected(models.reranker, rr.name if rr else None, rr.model_digest if rr else None),
+    )
 
 
 # ---------- small helpers ----------
@@ -360,6 +496,19 @@ def _close_all(closers: list[Callable[[], object]]) -> None:
 def load_service(settings: Settings) -> ServingService:
     """The service for `settings`, with the startup guards run (see the module docstring)."""
     started_at = datetime.now(UTC).isoformat(timespec="seconds")
+    # 0. the release (an invalid file always fails) and the torch thread cap, before any model
+    rel = resolve_release(settings)
+    settings = settings.model_copy(
+        update={
+            "retriever": rel.models.retriever,
+            "reranker": rel.models.reranker,
+            "serve_expected_embedder_digest": settings.serve_expected_embedder_digest
+            or rel.expected_embedder,
+            "serve_expected_reranker_digest": settings.serve_expected_reranker_digest
+            or rel.expected_reranker,
+        }
+    )
+    torch_threads = apply_torch_threads(settings.serve_torch_threads)
     s = _Startup(settings)
     server = qdrant.is_server(settings.qdrant_location)
 
@@ -387,6 +536,8 @@ def load_service(settings: Settings) -> ServingService:
     if resolved is not None:
         r = resolved
         loaded = s.attempt("retriever", lambda: _load_retriever(settings, r, has_bm25))
+        if loaded is not None:
+            loaded.info.is_default = loaded.info.name == rel.released.retriever
 
     # Released by `service.close()`; closed here if startup fails (strict) before that exists.
     closers: list[Callable[[], object]] = [loaded.client.close] if loaded is not None else []
@@ -423,7 +574,7 @@ def load_service(settings: Settings) -> ServingService:
                 reranker, rr_digest = loaded_rr
                 reranker_info = RerankerInfo(
                     name=settings.reranker,
-                    is_default=settings.reranker == DEFAULT_RERANKER,
+                    is_default=settings.reranker == rel.released.reranker,
                     digest=rr_digest,
                     candidates=settings.rerank_candidates,
                     max_length=settings.rerank_max_length,
@@ -463,7 +614,7 @@ def load_service(settings: Settings) -> ServingService:
             if loaded is not None
             else RetrieverInfo(
                 name=settings.retriever,
-                is_default=settings.retriever == DEFAULT_RETRIEVER,
+                is_default=settings.retriever == rel.released.retriever,
                 embedding_model=(resolved or settings).embedding_model,
                 collection=(resolved or settings).qdrant_collection,
                 qdrant="server" if server else "embedded",
@@ -482,6 +633,8 @@ def load_service(settings: Settings) -> ServingService:
             reranker=reranker_info,
             llm=info_llm,
             search=search_info(settings, modes),
+            release=rel.info,
+            torch_threads=torch_threads,
         )
         service = ServingService(
             settings=settings,

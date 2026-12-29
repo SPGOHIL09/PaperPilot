@@ -560,6 +560,7 @@ class ServingService:
             llm=self.info.llm.model if llm else None,
             prompt_version=self.info.llm.prompt_version if llm else None,
             candidate=not self.info.retriever.is_default or (rr is not None and not rr.is_default),
+            release_id=self.info.release.id if self.info.release is not None else None,
         )
 
     def _ask_response(

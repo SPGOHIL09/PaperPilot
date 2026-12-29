@@ -1,0 +1,14 @@
+{
+  "split": "val",
+  "winner": "ft-minilm",
+  "rerankers": {
+    "ms-minilm": {
+      "model_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "eligible": true
+    },
+    "ft-minilm": {
+      "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "eligible": true
+    }
+  }
+}

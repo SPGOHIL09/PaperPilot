@@ -379,6 +379,16 @@
           "llm": {
             "$ref": "#/components/schemas/LLMInfo"
           },
+          "release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "reranker": {
             "anyOf": [
               {
@@ -394,6 +404,17 @@
           },
           "search": {
             "$ref": "#/components/schemas/SearchInfo"
+          },
+          "torch_threads": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Torch Threads"
           }
         },
         "required": [
@@ -435,6 +456,17 @@
               }
             ],
             "title": "Prompt Version"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
           },
           "reranker": {
             "anyOf": [
@@ -599,6 +631,37 @@
           "ready"
         ],
         "title": "ReadyResponse",
+        "type": "object"
+      },
+      "ReleaseInfo": {
+        "description": "The release file the service read (Part 8).",
+        "properties": {
+          "file_sha256": {
+            "title": "File Sha256",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "overrides": {
+            "default": [],
+            "items": {
+              "enum": [
+                "retriever",
+                "reranker"
+              ],
+              "type": "string"
+            },
+            "title": "Overrides",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "file_sha256"
+        ],
+        "title": "ReleaseInfo",
         "type": "object"
       },
       "RerankerInfo": {

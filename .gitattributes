@@ -1,0 +1,2 @@
+# Part 8: the release gate hashes metrics files byte for byte; keep LF on every platform.
+metrics/** text eol=lf

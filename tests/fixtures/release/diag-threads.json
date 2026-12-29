@@ -1,0 +1,29 @@
+{
+  "profile": "docker-cpu-threads",
+  "sweep": {
+    "default": {
+      "threads": 8,
+      "latency_ms": {
+        "p50": 900.0
+      }
+    },
+    "2": {
+      "threads": 2,
+      "latency_ms": {
+        "p50": 1000.0
+      }
+    },
+    "4": {
+      "threads": 4,
+      "latency_ms": {
+        "p50": 930.0
+      }
+    },
+    "8": {
+      "threads": 8,
+      "latency_ms": {
+        "p50": 905.0
+      }
+    }
+  }
+}

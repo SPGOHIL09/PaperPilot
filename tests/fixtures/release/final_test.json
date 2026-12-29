@@ -1,0 +1,22 @@
+{
+  "split": "test",
+  "reopened": false,
+  "candidate": "ft-minilm",
+  "rerankers": {
+    "ft-minilm": {
+      "role": "winner",
+      "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "comparison": {
+        "qasper": {
+          "recall@5": {
+            "base": 0.55,
+            "candidate": 0.84,
+            "diff": 0.29,
+            "ci_low": 0.26,
+            "ci_high": 0.33
+          }
+        }
+      }
+    }
+  }
+}

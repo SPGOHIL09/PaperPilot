@@ -13,18 +13,26 @@ from a thread pool, one pass per concurrency level:
 Results go to `metrics/serving/bench-<profile>.json` (one entry per endpoint, merged with the
 profile's earlier runs of other endpoints that served the same models) with the protocol commit,
 the served model digests from `/v1/models` and the L1-L5 statuses, and to MLflow (`serving`).
+Part 8 additions: `offset` skips queries before the warm-up (T0 measures questions 221-320),
+every run records its `load_average` (1/5/15 min, at its start and end), and `out` writes the
+run alone to an explicit path (release evidence; `serving.evidence` repeats and assembles runs).
+An `out` file is never overwritten, and while it is being measured `<out>.partial` records the
+run (status, and for repeats the runs so far); it is removed only once `out` is written, so an
+interrupted measurement leaves it behind and the next run with that `out` is refused.
 Also holds what `parity` shares: the protocol commit, the served-model summary, profile names,
 the metrics writer and MLflow logging.
 """
 
 import json
 import logging
+import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -38,6 +46,7 @@ from paperpilot.evaluation.pipeline import (
     mlflow_run,
     read_eval_split,
 )
+from paperpilot.release.schema import atomic_write_text
 from paperpilot.reranking.evaluate import latency_stats
 from paperpilot.serving.smoke import error_code, iter_sse, make_client
 
@@ -142,6 +151,8 @@ def served_models(models: dict[str, Any]) -> dict[str, Any]:
         "app_version": app.get("version"),
         "app_git_commit": app.get("git_commit"),
         "startup_s": app.get("startup_s") or {},
+        "torch_threads": models.get("torch_threads"),  # Part 8: None if not reported
+        "release": models.get("release"),  # Part 8: {id, file_sha256, overrides} or None
         "digests": {
             "embedder": retriever.get("model_digest"),
             "embedder_weights": retriever.get("weights_sha256"),
@@ -430,15 +441,226 @@ def ready_threshold(time_to_ready_s: float | None, served: dict[str, Any]) -> di
 # ---------- the benchmark ----------
 
 
-def bench_queries(settings: Settings, warmup: int, n: int) -> tuple[list[str], list[str]]:
-    """(warm-up queries, measured queries) from the QASPER val queries, in file order."""
+def bench_queries(
+    settings: Settings, warmup: int, n: int, offset: int = 0
+) -> tuple[list[str], list[str]]:
+    """(warm-up queries, measured queries) from the QASPER val queries, in file order: the
+    `offset` first are skipped, the next `warmup` warm up, the next `n` are measured. In the
+    protocols' 1-based numbering: warm-up = questions offset+1 .. offset+warmup, measured =
+    offset+warmup+1 .. offset+warmup+n (offset 0, warmup 20, n 200: 1-20 and 21-220)."""
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
     queries = [q.query for q in read_eval_split(settings, "val") if q.source == BENCH_SOURCE]
-    if len(queries) < warmup + n:
+    if len(queries) < offset + warmup + n:
         raise ValueError(
-            f"{warmup} warm-up + {n} measured queries needed, the val split has only "
-            f"{len(queries)} {BENCH_SOURCE} queries"
+            f"{offset} skipped + {warmup} warm-up + {n} measured queries needed, the val split "
+            f"has only {len(queries)} {BENCH_SOURCE} queries"
         )
-    return queries[:warmup], queries[warmup : warmup + n]
+    start = offset + warmup
+    return queries[offset:start], queries[start : start + n]
+
+
+def query_range(offset: int, warmup: int) -> str:
+    """How the measured queries were chosen (the Part 7 text when offset is 0)."""
+    text = f"{BENCH_SOURCE} val, file order; warm-up = the first {warmup}"
+    if offset:
+        text = (
+            f"{BENCH_SOURCE} val, file order; the first {offset} skipped, warm-up = the next "
+            f"{warmup}"
+        )
+    return text
+
+
+def load_average() -> list[float] | None:
+    """The 1, 5 and 15 minute load averages of the machine running the client; None where
+    the OS has none (Windows)."""
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except (AttributeError, OSError):
+        return None
+
+
+def write_json(path: Path, stats: dict[str, Any]) -> Path:
+    """Write `stats` to an explicit `--out` path (folders created); an existing file is never
+    overwritten (exclusive creation, FileExistsError)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x") as f:
+        f.write(json.dumps(stats, indent=2) + "\n")
+    return path
+
+
+def partial_path(out: Path) -> Path:
+    """`<out>.partial`: the marker of a measurement writing `out` that has not finished."""
+    return out.with_name(out.name + ".partial")
+
+
+def refuse_existing(out: Path | None) -> None:
+    """An `--out` file is evidence: never overwrite one (delete it first on purpose), and never
+    start over an interrupted measurement (`<out>.partial`) without a deliberate deletion."""
+    if out is None:
+        return
+    partial = partial_path(out)
+    if partial.exists():
+        raise FileExistsError(
+            f"{partial} exists: an earlier measurement writing {out} did not finish. Read it, "
+            "delete it deliberately, and disclose the deletion and the reason in the results"
+        )
+    if out.exists():
+        raise FileExistsError(f"{out} exists: an --out file is not overwritten; remove it first")
+
+
+@dataclass
+class Partial:
+    """The `<out>.partial` record of a running measurement (rewritten atomically on update)."""
+
+    path: Path
+    state: dict[str, Any] = field(default_factory=dict)
+
+    def update(self, **fields: Any) -> None:
+        self.state.update(fields)
+        atomic_write_text(self.path, json.dumps(self.state, indent=2) + "\n")
+
+
+@contextmanager
+def partial_marker(out: Path | None, kind: str, profile: str) -> Iterator[Partial | None]:
+    """While the body measures and writes `out`: `<out>.partial` with `status` "running"; on
+    any exception (KeyboardInterrupt included) `status` "aborted" and `aborted` "<reason>",
+    left in place, and the exception re-raised; removed once the body has returned (it writes
+    `out` last).
+    `out` None (the metrics/ files): no marker."""
+    if out is None:
+        yield None
+        return
+    marker = Partial(partial_path(out))
+    marker.update(
+        kind=kind,
+        profile=profile,
+        out=str(out),
+        status="running",
+        started_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    try:
+        yield marker
+    except BaseException as exc:
+        reason = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        marker.update(status="aborted", aborted=reason)
+        raise
+    marker.path.unlink()
+
+
+def measure(
+    settings: Settings,
+    url: str,
+    endpoint: Endpoint,
+    n: int,
+    concurrency: Sequence[int],
+    *,
+    mode: str | None = None,
+    warmup: int = WARMUP,
+    offset: int = 0,
+    ready_timeout_s: float | None = None,
+    transport: httpx.BaseTransport | None = None,
+    clock: Callable[[], float] = time.perf_counter,
+) -> tuple[dict[str, Any], float | None]:
+    """One measurement of `endpoint` (warm-up, then every concurrency level): (the run entry
+    of the bench JSON, the time to ready if polled). Nothing is written."""
+    if endpoint not in ENDPOINTS:
+        raise ValueError(f"unknown endpoint {endpoint!r}; one of {', '.join(ENDPOINTS)}")
+    levels_in = sorted(set(concurrency))
+    if not levels_in or levels_in[0] < 1 or n < 1 or warmup < 0:
+        raise ValueError("n and every concurrency level must be >= 1, warmup >= 0")
+    warm, measured = bench_queries(settings, warmup, n, offset)
+
+    def body(query: str) -> dict[str, Any]:
+        return {"query": query} | ({"mode": mode} if mode else {})
+
+    with make_client(settings, url, transport) as client:
+        ready_s = time_to_ready(client, ready_timeout_s) if ready_timeout_s is not None else None
+        served = served_models(fetch_models(client))
+        load_start = load_average()
+        for query in warm:  # untimed; failures here surface in the measured levels
+            _request(client, endpoint, body(query), clock)
+        levels = {
+            str(c): run_level(client, endpoint, [body(q) for q in measured], c, clock)
+            for c in levels_in
+        }
+        load_end = load_average()
+
+    run = {
+        "endpoint": endpoint,
+        "path": ENDPOINTS[endpoint],
+        "mode": mode or served.get("default_mode"),
+        "n": n,
+        "warmup": warmup,
+        "offset": offset,
+        "queries": query_range(offset, warmup),
+        "concurrency": levels_in,
+        "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "load_average": load_start,  # 1/5/15 min, before the warm-up
+        "load_average_end": load_end,  # 1/5/15 min, after the last level
+        "served": served,
+        "levels": levels,
+        "thresholds": bench_thresholds(endpoint, levels, served, mode, n),
+    }
+    return run, ready_s
+
+
+def bench_stats(
+    profile: str,
+    commit: str,
+    run: dict[str, Any],
+    ready_s: float | None,
+    previous: dict[str, Any],
+) -> dict[str, Any]:
+    """The bench JSON of a profile: `run` merged with the `previous` file's runs of other
+    endpoints that served the same models. `measured_at` and `load_average` at the top are
+    the ones of `run` (the run just made)."""
+    endpoint, served = run["endpoint"], run["served"]
+    runs = {
+        name: r
+        for name, r in (previous.get("runs") or {}).items()
+        if name != endpoint and same_models(r.get("served", {}), served)
+    }
+    dropped = set(previous.get("runs") or {}) - set(runs) - {endpoint}
+    if dropped:
+        log.warning("dropped earlier runs %s of %s: other models served them", dropped, profile)
+    runs[endpoint] = run
+    previous_ready = previous.get("time_to_ready_s") if not dropped else None
+    ready_value = ready_s if ready_s is not None else previous_ready
+    return {
+        "profile": profile,
+        "protocol_commit": commit,
+        "protocol": str(PROTOCOL_DOC),
+        "note": "val queries only; latency in ms (client wall time), p95 = nearest rank",
+        "served": served,
+        "time_to_ready_s": ready_value,
+        "measured_at": run["measured_at"],
+        "load_average": run["load_average"],
+        "load_average_end": run["load_average_end"],
+        "runs": runs,
+        "thresholds": [t for r in runs.values() for t in r["thresholds"]]
+        + [ready_threshold(ready_value, served)],
+    }
+
+
+def bench_params(profile: str, run: dict[str, Any]) -> dict[str, Any]:
+    """MLflow params of a bench run."""
+    served = run["served"]
+    return {
+        "profile": profile,
+        "endpoint": run["endpoint"],
+        "mode": run["mode"],
+        "n": run["n"],
+        "warmup": run["warmup"],
+        "offset": run["offset"],
+        "concurrency": ",".join(map(str, run["concurrency"])),
+        "device": served["device"],
+        "retriever": served["retriever"],
+        "reranker": served["reranker"],
+        "llm": served["llm"],
+        "qdrant": served["qdrant"],
+        "torch_threads": served.get("torch_threads"),
+    }
 
 
 def run_bench(
@@ -451,95 +673,43 @@ def run_bench(
     *,
     mode: str | None = None,
     warmup: int = WARMUP,
+    offset: int = 0,
+    out: Path | None = None,
     ready_timeout_s: float | None = None,
     log_mlflow: bool = True,
     transport: httpx.BaseTransport | None = None,
     clock: Callable[[], float] = time.perf_counter,
 ) -> dict[str, Any]:
     """Benchmark `endpoint` of the API at `url` at each concurrency level; write
-    `metrics/serving/bench-<profile>.json`, log to MLflow and return the whole file's stats.
+    `metrics/serving/bench-<profile>.json` (merged with the profile's other endpoints), or
+    only this run to `out` (never overwritten), log to MLflow and return the file's stats.
 
-    `mode` (None: the service default) is sent with every request; `ready_timeout_s` first
-    polls /ready and records the time to ready (L4)."""
-    if endpoint not in ENDPOINTS:
-        raise ValueError(f"unknown endpoint {endpoint!r}; one of {', '.join(ENDPOINTS)}")
-    levels_in = sorted(set(concurrency))
-    if not levels_in or levels_in[0] < 1 or n < 1 or warmup < 0:
-        raise ValueError("n and every concurrency level must be >= 1, warmup >= 0")
-    path = metrics_path(settings, "bench", profile)
+    `mode` (None: the service default) is sent with every request; `offset` queries are
+    skipped before the warm-up (see `bench_queries`); `ready_timeout_s` first polls /ready and
+    records the time to ready (L4)."""
+    check_profile(profile)
+    refuse_existing(out)
     commit = require_protocol_commit(settings)
-    warm, measured = bench_queries(settings, warmup, n)
-
-    def body(query: str) -> dict[str, Any]:
-        return {"query": query} | ({"mode": mode} if mode else {})
-
-    with make_client(settings, url, transport) as client:
-        ready_s = time_to_ready(client, ready_timeout_s) if ready_timeout_s is not None else None
-        served = served_models(fetch_models(client))
-        for query in warm:  # untimed; failures here surface in the measured levels
-            _request(client, endpoint, body(query), clock)
-        levels = {
-            str(c): run_level(client, endpoint, [body(q) for q in measured], c, clock)
-            for c in levels_in
-        }
-
-    run = {
-        "endpoint": endpoint,
-        "path": ENDPOINTS[endpoint],
-        "mode": mode or served.get("default_mode"),
-        "n": n,
-        "warmup": warmup,
-        "queries": f"{BENCH_SOURCE} val, file order; warm-up = the first {warmup}",
-        "concurrency": levels_in,
-        "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "served": served,
-        "levels": levels,
-        "thresholds": bench_thresholds(endpoint, levels, served, mode, n),
-    }
-    previous = read_previous(path)
-    runs = {
-        name: r
-        for name, r in (previous.get("runs") or {}).items()
-        if name != endpoint and same_models(r.get("served", {}), served)
-    }
-    dropped = set(previous.get("runs") or {}) - set(runs) - {endpoint}
-    if dropped:
-        log.warning("dropped earlier runs %s of %s: other models served them", dropped, profile)
-    runs[endpoint] = run
-    previous_ready = previous.get("time_to_ready_s") if not dropped else None
-    ready_value = ready_s if ready_s is not None else previous_ready
-    stats = {
-        "profile": profile,
-        "protocol_commit": commit,
-        "protocol": str(PROTOCOL_DOC),
-        "note": "val queries only; latency in ms (client wall time), p95 = nearest rank",
-        "served": served,
-        "time_to_ready_s": ready_value,
-        "runs": runs,
-        "thresholds": [t for r in runs.values() for t in r["thresholds"]]
-        + [ready_threshold(ready_value, served)],
-    }
-    written = _write_metrics(settings, metrics_name("bench", profile), stats)
+    with partial_marker(out, "bench", profile):
+        run, ready_s = measure(
+            settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
+            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock,
+        )  # fmt: skip
+        if out is None:
+            previous = read_previous(metrics_path(settings, "bench", profile))
+            stats = bench_stats(profile, commit, run, ready_s, previous)
+            written = _write_metrics(settings, metrics_name("bench", profile), stats)
+        else:
+            stats = bench_stats(profile, commit, run, ready_s, {})
+            written = write_json(out, stats)
     if log_mlflow:
         log_to_mlflow(
             settings,
             f"bench-{profile}-{endpoint}",
-            {
-                "profile": profile,
-                "endpoint": endpoint,
-                "mode": run["mode"],
-                "n": n,
-                "warmup": warmup,
-                "concurrency": ",".join(map(str, levels_in)),
-                "device": served["device"],
-                "retriever": served["retriever"],
-                "reranker": served["reranker"],
-                "llm": served["llm"],
-                "qdrant": served["qdrant"],
-            },
-            served,
+            bench_params(profile, run),
+            run["served"],
             commit,
-            {"levels": levels, "time_to_ready_s": ready_s},
+            {"levels": run["levels"], "time_to_ready_s": ready_s},
             written,
         )
     return stats

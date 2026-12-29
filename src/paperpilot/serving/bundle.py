@@ -11,12 +11,15 @@
     data/index/qdrant/, data/index/manifest.json  only with `with_index`: the embedded base
                                                   index (~1.1 GB) and its manifest
     data/catalog/papers.json                      the paper catalog (no full text)
+    release.json                                  only with `release_file` (`--from-release`):
+                                                  the release file, read by the loader (Part 8)
 
 `bundle.json` records the names and digests of the models, the chunks digest, the base hub id
 and snapshot revision, a sha256 and size for every other file, the git commit and the creation
-time. By default the Qdrant vectors are **not** in the bundle: they are copied into a Qdrant
-server from the embedded index with `paperpilot serve push-index`. `with_index=True` ships the
-embedded base index folder too, so a machine without the repo data can seed a Qdrant server with
+time (and, with a release file, `release: {id, path, sha256}`). By default the Qdrant vectors
+are **not** in the bundle: they are copied into a Qdrant server from the embedded index with
+`paperpilot serve push-index`. `with_index=True` ships the embedded base index folder too, so a
+machine without the repo data can seed a Qdrant server with
 `paperpilot serve push-index --from <bundle>/data/index/qdrant`. Its manifest is written next to
 the folder (`data/index/manifest.json`, where `indexing.retrievers.manifest_path` looks), built
 from `metrics/index.json` when the base index predates manifests.
@@ -40,12 +43,15 @@ from typing import Any, cast
 
 from paperpilot.config import Settings
 from paperpilot.indexing import retrievers
+from paperpilot.release.runtime import production_release
+from paperpilot.release.schema import Release, load_release_file
 from paperpilot.reranking import names as reranker_names
 
 log = logging.getLogger(__name__)
 
 SCHEMA = "serve-bundle-v1"
 BUNDLE_JSON = "bundle.json"
+BUNDLE_RELEASE = "release.json"  # the release file, at the top of the bundle
 CATALOG = Path("data/catalog/papers.json")
 BM25 = Path("data/index/bm25")
 ABSTRACT_MAX_CHARS = 400
@@ -334,6 +340,28 @@ def _add_reranker(settings: Settings, staging: Path, name: str) -> dict[str, Any
     return {"path": rel, "digest": digest, "selection_digest": selected}
 
 
+def _check_release_digests(
+    release_id: str,
+    release: Release,
+    embedders: dict[str, dict[str, Any]],
+    rerankers: dict[str, dict[str, Any]],
+) -> None:
+    """ValueError when a bundled model's weights are not the ones the release names. The base
+    retriever is a stock hub model (its release digest is the hub id): it is not checked."""
+    named = [("reranker", release.reranker, rerankers)]
+    if release.retriever.name != retrievers.BASE:
+        named.append(("retriever", release.retriever, embedders))
+    for kind, ref, entries in named:
+        if ref is None:
+            continue
+        local = entries[ref.name]["digest"]
+        if local != ref.model_digest:
+            raise ValueError(
+                f"release {release_id!r} names {kind} {ref.name!r} with digest "
+                f"{ref.model_digest}, but the local weights have {local}"
+            )
+
+
 def build_catalog(papers_path: Path) -> list[dict[str, Any]]:
     """The serving catalog from papers.jsonl: metadata and a truncated abstract, no sections."""
     if not papers_path.is_file():
@@ -381,6 +409,7 @@ def run_bundle(
     archive: bool = False,
     hf_cache: Path | None = None,
     with_index: bool = False,
+    release_file: Path | None = None,
 ) -> dict[str, Any]:
     """Build the bundle in `out` (default `settings.serve_bundle_dir`); return its stats.
 
@@ -390,10 +419,23 @@ def run_bundle(
     `out` and swapped in at the end; an existing `out` is replaced only if it is a bundle or
     empty. `hf_cache` overrides the Hugging Face hub cache (tests). `with_index` also ships
     the embedded base index (~1.1 GB) and its manifest.
+
+    `release_file` (`--from-release`) also ships the models of its production release, refuses
+    (ValueError) weights whose digest differs from the release's, and copies the file to
+    `release.json` (so `serve fetch` verifies it like any other file). An invalid release file
+    raises `release.schema.ReleaseError`.
     """
     out = Path(out or settings.serve_bundle_dir)
     if out.exists() and any(out.iterdir()) and not (out / BUNDLE_JSON).is_file():
         raise FileExistsError(f"{out} exists and is not a bundle; choose another --out")
+    release_id: str | None = None
+    release: Release | None = None
+    if release_file is not None:
+        rf = load_release_file(release_file)
+        release_id, release = rf.production, production_release(rf)
+        include_embedder = [*include_embedder, release.retriever.name]
+        if release.reranker is not None:
+            include_reranker = [*include_reranker, release.reranker.name]
     embedders = [n for n in dict.fromkeys(include_embedder) if n != retrievers.BASE]
     rerankers = [n for n in dict.fromkeys(include_reranker) if n != reranker_names.NONE]
 
@@ -407,6 +449,15 @@ def run_bundle(
         base = _add_base_model(settings, staging, base_manifest, hf_cache or hf_hub_cache())
         embedder_entries = {n: _add_embedder(settings, staging, n) for n in embedders}
         reranker_entries = {n: _add_reranker(settings, staging, n) for n in rerankers}
+        release_entry: dict[str, Any] | None = None
+        if release_file is not None and release is not None and release_id is not None:
+            _check_release_digests(release_id, release, embedder_entries, reranker_entries)
+            shutil.copyfile(release_file, staging / BUNDLE_RELEASE)
+            release_entry = {
+                "id": release_id,
+                "path": BUNDLE_RELEASE,
+                "sha256": sha256_file(staging / BUNDLE_RELEASE),
+            }
         if not no_bm25:
             if not settings.bm25_dir.is_dir():
                 raise FileNotFoundError(
@@ -435,6 +486,7 @@ def run_bundle(
             "bm25": None if no_bm25 else BM25.as_posix(),
             "catalog": {"path": CATALOG.as_posix(), "papers": len(catalog)},
             "qdrant": qdrant_entry,
+            "release": release_entry,
             "private": True,
             "files": files,
         }
@@ -456,6 +508,7 @@ def run_bundle(
         "bm25": not no_bm25,
         "papers": len(catalog),
         "git_commit": manifest["git_commit"],
+        "release": release_id,
     }
     if with_index:
         prefix = INDEX.as_posix() + "/"

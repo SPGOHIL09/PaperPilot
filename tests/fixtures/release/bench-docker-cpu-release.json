@@ -1,0 +1,127 @@
+{
+  "back_to_back": [
+    {
+      "profile": "docker-cpu-release",
+      "load_average": [
+        1.5,
+        1.2,
+        1.0
+      ],
+      "runs": {
+        "search": {
+          "path": "/v1/search",
+          "mode": "dense",
+          "n": 200,
+          "warmup": 20,
+          "served": {
+            "device": "cpu",
+            "qdrant": "server",
+            "retriever": "base",
+            "reranker": "ft-minilm",
+            "reranker_candidates": 50,
+            "default_mode": "dense",
+            "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          "levels": {
+            "1": {
+              "requests": 200,
+              "ok": 200,
+              "errors": 0,
+              "latency_ms": {
+                "n": 200,
+                "p50": 1100.0,
+                "p95": 1200.0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "profile": "docker-cpu-release",
+      "load_average": [
+        1.5,
+        1.2,
+        1.0
+      ],
+      "runs": {
+        "search": {
+          "path": "/v1/search",
+          "mode": "dense",
+          "n": 200,
+          "warmup": 20,
+          "served": {
+            "device": "cpu",
+            "qdrant": "server",
+            "retriever": "base",
+            "reranker": "ft-minilm",
+            "reranker_candidates": 50,
+            "default_mode": "dense",
+            "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          "levels": {
+            "1": {
+              "requests": 200,
+              "ok": 200,
+              "errors": 0,
+              "latency_ms": {
+                "n": 200,
+                "p50": 1200.0,
+                "p95": 1300.0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "profile": "docker-cpu-release",
+      "load_average": [
+        1.5,
+        1.2,
+        1.0
+      ],
+      "runs": {
+        "search": {
+          "path": "/v1/search",
+          "mode": "dense",
+          "n": 200,
+          "warmup": 20,
+          "served": {
+            "device": "cpu",
+            "qdrant": "server",
+            "retriever": "base",
+            "reranker": "ft-minilm",
+            "reranker_candidates": 50,
+            "default_mode": "dense",
+            "digests": {
+              "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+              "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            }
+          },
+          "levels": {
+            "1": {
+              "requests": 200,
+              "ok": 200,
+              "errors": 0,
+              "latency_ms": {
+                "n": 200,
+                "p50": 1150.0,
+                "p95": 1250.0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

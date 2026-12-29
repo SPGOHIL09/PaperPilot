@@ -1,0 +1,21 @@
+{
+  "note": "Synthetic e2e fixture: each query is answerable from one fixture paper.",
+  "queries": [
+    {
+      "query": "How large is the shared overflow buffer of slots used when an expert is full?",
+      "paper_id": "9901.00004"
+    },
+    {
+      "query": "Which smoothing factor gave the lowest expected calibration error?",
+      "paper_id": "9901.00002"
+    },
+    {
+      "query": "Does removing random edges at every layer reduce oversmoothing in deep graph networks?",
+      "paper_id": "9901.00007"
+    },
+    {
+      "query": "What fraction of clients must vote before the federated server stops training?",
+      "paper_id": "9901.00008"
+    }
+  ]
+}

@@ -8,6 +8,7 @@ import typer
 
 from paperpilot import __version__
 from paperpilot.config import Settings, get_settings
+from paperpilot.release.cli import release_app
 from paperpilot.serving.cli import serve_app
 from paperpilot.utils.device import resolve_device
 
@@ -661,9 +662,16 @@ def eval_compare_answers(
         raise typer.Exit(1) from None
     for warning in warnings:
         typer.echo(f"WARNING: {warning}", err=True)
-    result = {
+    header: dict[str, Any] = {
         "run_a": str(path_a),
         "run_b": str(path_b),
+        "seed": settings.eval_seed,
+        "allow_judge_mismatch": allow_judge_mismatch,
+        "warnings": warnings,
+        "runs": {
+            "a": answer_compare.run_summary(meta_a, context),
+            "b": answer_compare.run_summary(meta_b, context),
+        },
         "retriever": {
             "a": answer_compare.run_retriever(meta_a),
             "b": answer_compare.run_retriever(meta_b),
@@ -672,7 +680,8 @@ def eval_compare_answers(
             "a": answer_compare.run_reranker(meta_a),
             "b": answer_compare.run_reranker(meta_b),
         },
-    } | result
+    }
+    result = header | result
     retr = result["retriever"]
     typer.echo(f"retriever: A={retr['a'] or 'unknown'}, B={retr['b'] or 'unknown'}")
     rr = result["reranker"]
@@ -1162,6 +1171,7 @@ def reranker_final(
 # ---------- Part 7: serving ----------
 
 app.add_typer(serve_app, name="serve")
+app.add_typer(release_app, name="release")
 
 
 if __name__ == "__main__":

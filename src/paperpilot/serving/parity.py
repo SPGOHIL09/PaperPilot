@@ -16,7 +16,8 @@ given. Pass/fail is decided on the QASPER queries (the protocol's "868 QASPER va
 synthetic and all queries are reported alongside. Served recall@5 (hit rate) uses the val
 file's positives; the reference recall@5 is the one stored in the rankings file. Val only: any
 other split is refused. Results go to `metrics/serving/parity-<profile>.json` (one entry per
-check, merged with the profile's earlier checks of the same models) and to MLflow (`serving`).
+check, merged with the profile's earlier checks of the same models), or with `out` to that file
+alone (Part 8 D1 evidence), and to MLflow (`serving`).
 """
 
 import logging
@@ -51,10 +52,13 @@ from paperpilot.serving.bench import (
     log_to_mlflow,
     metrics_name,
     metrics_path,
+    partial_marker,
     read_previous,
+    refuse_existing,
     require_protocol_commit,
     same_models,
     served_models,
+    write_json,
 )
 from paperpilot.serving.smoke import error_code, make_client
 from paperpilot.training.select import read_rankings
@@ -245,13 +249,18 @@ def run_parity(
     *,
     check: Check | None = None,
     split: str = SPLIT,
+    out: Path | None = None,
     log_mlflow: bool = True,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Run the parity check (default: chosen from `/v1/models`) against the API at `url`;
-    write `metrics/serving/parity-<profile>.json`, log to MLflow and return the file's stats."""
+    write `metrics/serving/parity-<profile>.json` (merged with the profile's other checks), or
+    only this check to `out` (release evidence, never overwritten; `<out>.partial` marks the
+    run until `out` is written and stays, marked aborted, if it dies), log to MLflow and
+    return the file's stats."""
     check_split(split)
     path = metrics_path(settings, "parity", profile)
+    refuse_existing(out)
     if check is not None and check not in RULES:
         raise ValueError(f"unknown check {check!r}; one of {', '.join(RULES)}")
     commit = require_protocol_commit(settings)
@@ -259,47 +268,52 @@ def run_parity(
     if not queries:
         raise ValueError(f"{split_path(settings, SPLIT)} is empty")
 
-    with make_client(settings, url, transport) as client:
-        served_info = served_models(fetch_models(client))
-        chosen: Check = check or choose_check(served_info)
-        check_served(chosen, served_info)
-        ref_path = reference_path(settings, chosen)
-        if not ref_path.is_file():
-            raise FileNotFoundError(f"the {chosen} reference {ref_path} is missing")
-        reference = {r["query_id"]: r for r in read_rankings(ref_path)}
-        served, errors = search_all(client, queries, RULES[chosen].rerank)
+    with partial_marker(out, "parity", profile):
+        with make_client(settings, url, transport) as client:
+            served_info = served_models(fetch_models(client))
+            chosen: Check = check or choose_check(served_info)
+            check_served(chosen, served_info)
+            ref_path = reference_path(settings, chosen)
+            if not ref_path.is_file():
+                raise FileNotFoundError(f"the {chosen} reference {ref_path} is missing")
+            reference = {r["query_id"]: r for r in read_rankings(ref_path)}
+            served, errors = search_all(client, queries, RULES[chosen].rerank)
 
-    result = parity_stats(chosen, queries, served, reference, served_info.get("device"))
-    result |= {
-        "reference": str(ref_path),
-        "error_codes": errors,
-        "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "served": served_info,
-        "digests": {
-            "reference": _sha256([ref_path]),
-            "split": _sha256([split_path(settings, SPLIT)]),
-        },
-    }
-    previous = read_previous(path)
-    checks = {
-        name: c
-        for name, c in (previous.get("checks") or {}).items()
-        if name != chosen and same_models(c.get("served", {}), served_info)
-    }
-    checks[chosen] = result
-    stats = {
-        "profile": profile,
-        "split": SPLIT,
-        "protocol_commit": commit,
-        "protocol": str(PROTOCOL_DOC),
-        "note": "val queries also used for model selection: a parity check, not a held-out claim",
-        "checks": checks,
-        "thresholds": [
-            {"id": name, "status": c["status"], "reasons": c["reasons"], "note": c["note"]}
-            for name, c in sorted(checks.items())
-        ],
-    }
-    written = _write_metrics(settings, metrics_name("parity", profile), stats)
+        result = parity_stats(chosen, queries, served, reference, served_info.get("device"))
+        result |= {
+            "reference": str(ref_path),
+            "error_codes": errors,
+            "measured_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "served": served_info,
+            "digests": {
+                "reference": _sha256([ref_path]),
+                "split": _sha256([split_path(settings, SPLIT)]),
+            },
+        }
+        previous = read_previous(path) if out is None else {}
+        checks = {
+            name: c
+            for name, c in (previous.get("checks") or {}).items()
+            if name != chosen and same_models(c.get("served", {}), served_info)
+        }
+        checks[chosen] = result
+        stats = {
+            "profile": profile,
+            "split": SPLIT,
+            "protocol_commit": commit,
+            "protocol": str(PROTOCOL_DOC),
+            "note": "val queries also used for model selection: a parity check, "
+            "not a held-out claim",
+            "checks": checks,
+            "thresholds": [
+                {"id": name, "status": c["status"], "reasons": c["reasons"], "note": c["note"]}
+                for name, c in sorted(checks.items())
+            ],
+        }
+        if out is None:
+            written = _write_metrics(settings, metrics_name("parity", profile), stats)
+        else:
+            written = write_json(out, stats)
     if log_mlflow:
         log_to_mlflow(
             settings,

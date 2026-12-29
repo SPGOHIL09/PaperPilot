@@ -1,0 +1,244 @@
+{
+  "checks": [
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "match rate 0.9908, |delta recall@5| 0.0",
+      "id": "D1",
+      "limit": {
+        "max_abs_recall_diff": 0.005,
+        "min_match_rate": 0.97,
+        "queries": 868
+      },
+      "source": "metrics/release/r2/parity-docker-cpu-release.json",
+      "source_sha256": "07801cd14d7c9ad1c8f5c994edc7b949681a7fccea92f59347ed0579fbde97a3",
+      "status": "pass",
+      "value": {
+        "abs_recall_diff": 0.0,
+        "match_rate": 0.9908,
+        "queries": 868
+      }
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "median p95 1250.0 ms of [1200.0, 1300.0, 1250.0]",
+      "id": "D2",
+      "limit": {
+        "max_reruns": 2,
+        "median_p95_ms_max": 1500.0,
+        "queries": 200,
+        "runs": 3,
+        "warmup": 20
+      },
+      "source": "metrics/release/r2/bench-docker-cpu-release.json",
+      "source_sha256": "97e42b4260570548e1ea23cd7247f123acd15e23d606fc4c21063d702e404a50",
+      "status": "pass",
+      "value": {
+        "median_p95_ms": 1250.0,
+        "p95_ms": [
+          1200.0,
+          1300.0,
+          1250.0
+        ],
+        "reruns": 0
+      }
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "the manifest matches release-v1 and production names a release",
+      "id": "E1",
+      "limit": "release-v1 schema",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "3 chains, 19 links agree; retriever weights are not pinned: its id is compared without '@unpinned'",
+      "id": "E2",
+      "limit": "one digest per chain",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": {
+        "chunks": null,
+        "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "retriever": "BAAI/bge-small-en-v1.5"
+      }
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "4 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
+      "id": "E3",
+      "limit": "Part 8 evidence first committed after the protocol commit; M1 / M2 files frozen",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": "1111111111111111111111111111111111111111"
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "proposal: 6 files hashed; they become the release's evidence",
+      "id": "E4",
+      "limit": "recorded sha256 = file sha256",
+      "source": null,
+      "source_sha256": null,
+      "status": "n_a",
+      "value": 6
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no release or event on the base was changed or removed",
+      "id": "E5",
+      "limit": "releases and events append-only relative to main",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no test-split file changed since the protocol commit",
+      "id": "E6",
+      "limit": "no test-split change since the protocol commit",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "ft-minilm is the eligible winner, same digest",
+      "id": "M1",
+      "limit": "eligible winner of the selection, same digest",
+      "source": "metrics/reranker_selection.json",
+      "source_sha256": "0bfa94f8205374c95f4f2e70d954aa750209f3e52acd2d60d53f370093c0d696",
+      "status": "pass",
+      "value": "ft-minilm"
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "final test CI lower bound 0.26 > 0, same digest",
+      "id": "M2",
+      "limit": "> 0 (qasper dense recall@5 CI lower bound)",
+      "source": "metrics/reranker/final_test.json",
+      "source_sha256": "16bd78dbf440a0bc0d130b6976cf322dd8a33400d65785234e243f510a716940",
+      "status": "pass",
+      "value": 0.26
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "A and B are the two releases on the same 339 confirm questions, same judges",
+      "id": "R0",
+      "limit": {
+        "a": "r1",
+        "b": "r2",
+        "papers": 126,
+        "questions": 339
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": "3546f5ec1211c4b828e8b5cf57dd2efbba56f3b5f379159df115e8019e29034d",
+      "status": "pass",
+      "value": 339
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "B - A 0.05 >= +0.03, CI lower bound 0.01 > 0.0; diff is the 4-decimal value compare-answers recorded",
+      "id": "R1",
+      "limit": {
+        "ci_low_above": 0.0,
+        "min_delta": 0.03,
+        "n": 339,
+        "resamples": 10000,
+        "seed": 13
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": "3546f5ec1211c4b828e8b5cf57dd2efbba56f3b5f379159df115e8019e29034d",
+      "status": "pass",
+      "value": {
+        "ci_high": 0.09,
+        "ci_low": 0.01,
+        "diff": 0.05
+      }
+    },
+    {
+      "blind": true,
+      "blocking": true,
+      "detail": "unsupported_answer pass: a=0.1, b=0.11, value=0.04 -> pass; answer_words_median pass: a=40.0, b=45.0, value=1.125 -> pass; citation_rate_answered pass: a=0.9, b=0.88, value=-0.02 -> pass; latency_p95_s pass: a=3.0, b=3.5, value=1.1667 -> pass",
+      "id": "R2",
+      "limit": {
+        "citation_drop_max": 0.05,
+        "latency_ratio_max": 2.0,
+        "unsupported_ci_high_below": 0.05,
+        "words_ratio_max": 1.25
+      },
+      "source": "metrics/release/r2/confirm_answers.json",
+      "source_sha256": "3546f5ec1211c4b828e8b5cf57dd2efbba56f3b5f379159df115e8019e29034d",
+      "status": "pass",
+      "value": {
+        "answer_words_median": "pass",
+        "citation_rate_answered": "pass",
+        "latency_p95_s": "pass",
+        "unsupported_answer": "pass"
+      }
+    },
+    {
+      "blind": true,
+      "blocking": false,
+      "detail": "report-only: compose default serve_torch_threads = 4 (p50 ms {'default': 900.0, '2': 1000.0, '4': 930.0, '8': 905.0})",
+      "id": "T0",
+      "limit": {
+        "settings": [
+          "default",
+          "2",
+          "4",
+          "8"
+        ],
+        "tie": 0.05
+      },
+      "source": "metrics/release/r2/diag-threads.json",
+      "source_sha256": "c95fe3375fe4c10c1b142a5b6ea650b69fd9647466f6e65f2c5ede727cbd5878",
+      "status": "pass",
+      "value": "4"
+    }
+  ],
+  "components": {
+    "reranker": {
+      "model_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "name": "ft-minilm"
+    },
+    "retriever": {
+      "model_digest": "BAAI/bge-small-en-v1.5",
+      "name": "base"
+    }
+  },
+  "evidence": {
+    "metrics/release/r2/bench-docker-cpu-release.json": "97e42b4260570548e1ea23cd7247f123acd15e23d606fc4c21063d702e404a50",
+    "metrics/release/r2/confirm_answers.json": "3546f5ec1211c4b828e8b5cf57dd2efbba56f3b5f379159df115e8019e29034d",
+    "metrics/release/r2/diag-threads.json": "c95fe3375fe4c10c1b142a5b6ea650b69fd9647466f6e65f2c5ede727cbd5878",
+    "metrics/release/r2/parity-docker-cpu-release.json": "07801cd14d7c9ad1c8f5c994edc7b949681a7fccea92f59347ed0579fbde97a3",
+    "metrics/reranker/final_test.json": "16bd78dbf440a0bc0d130b6976cf322dd8a33400d65785234e243f510a716940",
+    "metrics/reranker_selection.json": "0bfa94f8205374c95f4f2e70d954aa750209f3e52acd2d60d53f370093c0d696"
+  },
+  "failed": [],
+  "known_before_protocol": [
+    "M1",
+    "M2"
+  ],
+  "protocol_commit": "1111111111111111111111111111111111111111",
+  "release": "r2",
+  "schema": "gate-v1",
+  "verdict": "pass"
+}

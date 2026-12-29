@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Optional fields where an empty value (`PAPERPILOT_X=` in .env or compose) means "not set".
@@ -19,6 +19,8 @@ OPTIONAL_FIELDS = (
     "serve_bundle_url",
     "serve_expected_embedder_digest",
     "serve_expected_reranker_digest",
+    "release_file",
+    "serve_torch_threads",
 )
 
 
@@ -107,6 +109,10 @@ class Settings(BaseSettings):
     serve_bundle_dir: Path = Path("build/serving")
     # Where `serve fetch` downloads the private bundle from: a path, file:// or https URL.
     serve_bundle_url: str | None = None
+    # Release file (Part 8) naming the promoted configs; empty (None) ignores releases.
+    release_file: Path | None = Path("configs/release.json")
+    # Threads for torch in the serving process; None keeps torch's default.
+    serve_torch_threads: int | None = Field(default=None, ge=1)
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).

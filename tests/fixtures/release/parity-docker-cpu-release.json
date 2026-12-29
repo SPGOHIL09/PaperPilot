@@ -1,0 +1,41 @@
+{
+  "profile": "docker-cpu-release",
+  "split": "val",
+  "checks": {
+    "P3": {
+      "check": "P3",
+      "rule": {
+        "match": "same top-5 set",
+        "min_rate": 0.97
+      },
+      "status": "pass",
+      "groups": {
+        "qasper": {
+          "queries": 868,
+          "matches": 860,
+          "match_rate": 0.9908,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.818,
+            "reference": 0.818,
+            "diff": 0.0
+          }
+        }
+      },
+      "reference": "data/rerank/val/base/ft-minilm.jsonl",
+      "served": {
+        "device": "cpu",
+        "qdrant": "server",
+        "retriever": "base",
+        "reranker": "ft-minilm",
+        "reranker_candidates": 50,
+        "default_mode": "dense",
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "chunks": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "reranker": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        }
+      }
+    }
+  }
+}
