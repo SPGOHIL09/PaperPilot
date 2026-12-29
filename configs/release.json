@@ -1,0 +1,23 @@
+{
+  "schema": "release-v1",
+  "production": "r1",
+  "releases": {
+    "r1": {
+      "retriever": {
+        "name": "base",
+        "model_digest": "BAAI/bge-small-en-v1.5",
+        "registry": null
+      },
+      "reranker": null,
+      "evaluated_with": null,
+      "gate": {
+        "verdict": "baseline",
+        "protocol_commit": null,
+        "evidence": {}
+      },
+      "created_at": null,
+      "reason": "Parts 4-7 baseline"
+    }
+  },
+  "events": []
+}

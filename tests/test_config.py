@@ -2,6 +2,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from paperpilot.config import Settings
 
@@ -49,6 +50,28 @@ def test_serving_settings() -> None:
     assert s.serve_expected_reranker_digest is None
     assert s.serve_bundle_dir == Path("build/serving")
     assert s.serve_bundle_url is None
+
+
+def test_release_and_torch_threads_settings() -> None:
+    s = Settings(_env_file=None)
+    assert s.release_file == Path("configs/release.json")
+    assert s.serve_torch_threads is None
+
+
+def test_release_and_torch_threads_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_RELEASE_FILE", "/rel/release.json")
+    monkeypatch.setenv("PAPERPILOT_SERVE_TORCH_THREADS", "4")
+    s = Settings(_env_file=None)
+    assert s.release_file == Path("/rel/release.json")
+    assert s.serve_torch_threads == 4
+
+
+def test_serve_torch_threads_must_be_positive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_TORCH_THREADS", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, serve_torch_threads=0)
 
 
 def test_serving_secrets_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,6 +131,8 @@ def test_submitted_before() -> None:
         "serve_bundle_url",
         "serve_expected_embedder_digest",
         "serve_expected_reranker_digest",
+        "release_file",
+        "serve_torch_threads",
     ],
 )
 @pytest.mark.parametrize("empty", ["", "  "])
