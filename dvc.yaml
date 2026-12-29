@@ -509,6 +509,18 @@ stages:
       - metrics/reranker_selection.json:
           cache: false
 
+  # Part 8: the release gate on the production release of configs/release.json (rules in
+  # release/rules.py, protocol docs/parts/08-promotion-ci.md). Also writes
+  # metrics/release/<id>-gate.json. CI reruns it and fails on any diff of the gate file.
+  release_gate:
+    cmd: uv run paperpilot release gate --write
+    deps:
+      - configs/release.json
+      - src/paperpilot/release
+    metrics:
+      - metrics/release_gate.json:
+          cache: false
+
 # Written by commands that are not stages (test-split and answer runs), tracked for
 # `dvc metrics show`.
 metrics:

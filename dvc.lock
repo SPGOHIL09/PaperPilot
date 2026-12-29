@@ -1985,3 +1985,20 @@ stages:
       hash: md5
       md5: 8b6f4f3700e46770ce16fdfa89cb6da0
       size: 8996
+  release_gate:
+    cmd: uv run paperpilot release gate --write
+    deps:
+    - path: configs/release.json
+      hash: md5
+      md5: 3439ee72e5a61954b98cdd3229a754ef
+      size: 464
+    - path: src/paperpilot/release
+      hash: md5
+      md5: df4c8427a2981bdb0a4f1e6e620b241a.dir
+      size: 55598
+      nfiles: 7
+    outs:
+    - path: metrics/release_gate.json
+      hash: md5
+      md5: b10f109daa85b890763ebbeff2736a99
+      size: 959

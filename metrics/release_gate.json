@@ -1,0 +1,43 @@
+{
+  "checks": [
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "the manifest matches release-v1 and production names a release",
+      "id": "E1",
+      "limit": "release-v1 schema",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": null
+    },
+    {
+      "blind": false,
+      "blocking": true,
+      "detail": "no release on the base was changed or removed",
+      "id": "E5",
+      "limit": "releases append-only relative to main",
+      "source": null,
+      "source_sha256": null,
+      "status": "pass",
+      "value": 0
+    }
+  ],
+  "components": {
+    "reranker": null,
+    "retriever": {
+      "model_digest": "BAAI/bge-small-en-v1.5",
+      "name": "base"
+    }
+  },
+  "evidence": {},
+  "failed": [],
+  "known_before_protocol": [
+    "M1",
+    "M2"
+  ],
+  "protocol_commit": "bf66913fb03387ee29539d0314f4fb88a0280dfc",
+  "release": "r1",
+  "schema": "gate-v1",
+  "verdict": "baseline"
+}

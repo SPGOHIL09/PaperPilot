@@ -1,0 +1,57 @@
+{
+  "run_a": "data/rag/runs/val-confirm-rag-v1-k5-dense/answers.jsonl",
+  "run_b": "data/rag/runs/val-confirm-rag-v1-k5-dense-rr_ft-minilm/answers.jsonl",
+  "retriever": {
+    "a": "base",
+    "b": "base"
+  },
+  "reranker": {
+    "a": "none",
+    "b": "ft-minilm"
+  },
+  "context": "retrieved",
+  "questions": 339,
+  "papers": 126,
+  "resamples": 10000,
+  "primary": {
+    "correctness_strict": {
+      "n": 339,
+      "a": 0.4,
+      "b": 0.45,
+      "diff": 0.05,
+      "ci_low": 0.01,
+      "ci_high": 0.09
+    }
+  },
+  "guardrails": {
+    "unsupported_answer": {
+      "a": 0.1,
+      "b": 0.11,
+      "value": 0.04,
+      "rule": "upper CI of B - A < +0.05",
+      "status": "pass"
+    },
+    "answer_words_median": {
+      "a": 40,
+      "b": 45,
+      "value": 1.125,
+      "rule": "B <= 1.25x A (answered rows)",
+      "status": "pass"
+    },
+    "citation_rate_answered": {
+      "a": 0.9,
+      "b": 0.88,
+      "value": -0.02,
+      "rule": "B - A >= -0.05",
+      "status": "pass"
+    },
+    "latency_p95_s": {
+      "a": 3.0,
+      "b": 3.5,
+      "value": 1.1667,
+      "rule": "B <= 2.0x A (live calls only)",
+      "status": "pass"
+    }
+  },
+  "guardrails_passed": true
+}
