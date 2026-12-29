@@ -279,26 +279,84 @@ def serve_bench(
     wait_ready: Annotated[
         float | None, typer.Option(help="Poll /ready first for up to this many seconds (L4).")
     ] = None,
+    offset: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="QASPER val queries to skip before the 20 warm-up queries: warm-up = questions "
+            "offset+1..offset+20, measured = offset+21..offset+20+n (1-based, file order). "
+            "0 (default): warm-up 1-20, measured 21-220 with --n 200 (D2); T0: --offset 200 "
+            "--n 100 (warm-up 201-220, measured 221-320).",
+        ),
+    ] = 0,
+    repeat: Annotated[
+        int,
+        typer.Option(
+            min=1,
+            help="Run the whole bench this many times back to back and write "
+            '{"back_to_back": [...]} to --out (D2: --repeat 3 --max-reruns 2 --concurrency 1). '
+            "1 (default): one run, the usual bench JSON.",
+        ),
+    ] = 1,
+    max_reruns: Annotated[
+        int,
+        typer.Option(
+            min=0,
+            help="With --repeat: one more run after each run with errors, at most this many "
+            "(errored runs stay in the file).",
+        ),
+    ] = 0,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write this run (or the back-to-back runs) only to this file instead of "
+            "metrics/serving/bench-<profile>.json; an existing file is not overwritten.",
+        ),
+    ] = None,
     url: UrlOption = None,
 ) -> None:
     """Benchmark the running API on QASPER val queries (latency, TTFT, concurrency)."""
     from paperpilot.serving.bench import run_bench
+    from paperpilot.serving.evidence import run_bench_repeat
 
     if endpoint not in ("search", "ask", "stream"):
         typer.echo("endpoint must be search, ask or stream")
         raise typer.Exit(2)
+    back_to_back = repeat > 1 or max_reruns > 0
+    if back_to_back and out is None:
+        typer.echo("--repeat / --max-reruns need --out (the back-to-back file)")
+        raise typer.Exit(2)
     settings = get_settings()
     try:
-        result = run_bench(
-            settings,
-            _base_url(settings, url),
-            cast(Any, endpoint),
-            n,
-            tuple(concurrency or (1, 4)),
-            profile,
-            mode=mode,
-            ready_timeout_s=wait_ready,
-        )
+        if back_to_back:
+            assert out is not None
+            result = run_bench_repeat(
+                settings,
+                _base_url(settings, url),
+                cast(Any, endpoint),
+                n,
+                tuple(concurrency or (1,)),
+                profile,
+                repeat=repeat,
+                out=out,
+                max_reruns=max_reruns,
+                mode=mode,
+                offset=offset,
+                ready_timeout_s=wait_ready,
+            )
+        else:
+            result = run_bench(
+                settings,
+                _base_url(settings, url),
+                cast(Any, endpoint),
+                n,
+                tuple(concurrency or (1, 4)),
+                profile,
+                mode=mode,
+                offset=offset,
+                out=out,
+                ready_timeout_s=wait_ready,
+            )
     except (RuntimeError, ValueError, OSError) as e:
         typer.echo(f"bench failed: {e}")
         raise typer.Exit(1) from None
@@ -314,6 +372,14 @@ def serve_parity(
     check: Annotated[
         str | None, typer.Option(help="P1 | P2 | P3 (default: from /v1/models).")
     ] = None,
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            help="Write this check only to this file instead of "
+            "metrics/serving/parity-<profile>.json (D1 evidence); an existing file is not "
+            "overwritten.",
+        ),
+    ] = None,
     url: UrlOption = None,
 ) -> None:
     """Compare served rankings with the committed offline rankings (val only)."""
@@ -324,7 +390,9 @@ def serve_parity(
         raise typer.Exit(2)
     settings = get_settings()
     try:
-        result = run_parity(settings, _base_url(settings, url), profile, check=cast(Any, check))
+        result = run_parity(
+            settings, _base_url(settings, url), profile, check=cast(Any, check), out=out
+        )
     except (RuntimeError, ValueError, OSError) as e:
         typer.echo(f"parity failed: {e}")
         raise typer.Exit(1) from None
@@ -332,6 +400,44 @@ def serve_parity(
         typer.echo(f"parity failed: cannot reach the API ({type(e).__name__}: {e})")
         raise typer.Exit(1) from None
     typer.echo(json.dumps(result, indent=2, default=str))
+
+
+@serve_app.command("assemble-sweep")
+def serve_assemble_sweep(
+    files: Annotated[
+        list[str],
+        typer.Argument(
+            help="SETTING=FILE for each of default, 2, 4 and 8: a `serve bench --offset 200 "
+            "--n 100 --concurrency 1 --out FILE` result against a service started with that "
+            "PAPERPILOT_SERVE_TORCH_THREADS (unset for default)."
+        ),
+    ],
+    out: Annotated[
+        Path, typer.Option(help="The T0 file, e.g. metrics/release/r2/diag-threads.json.")
+    ],
+) -> None:
+    """Assemble the T0 thread sweep (Part 8) from one bench file per thread setting."""
+    from paperpilot.release.rules import choose_threads
+    from paperpilot.serving.evidence import write_sweep
+
+    inputs: dict[str, Path] = {}
+    for item in files:
+        setting, sep, path = item.partition("=")
+        if not sep or not path or setting in inputs:
+            typer.echo(f"expected SETTING=FILE once per setting, got {item!r}")
+            raise typer.Exit(2)
+        inputs[setting] = Path(path)
+    try:
+        stats = write_sweep(get_settings(), inputs, out)
+    except (ValueError, OSError, KeyError, TypeError) as e:
+        typer.echo(f"assemble-sweep failed: {e}")
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(stats, indent=2, default=str))
+    sweep = stats["sweep"]
+    p50 = {s: e["latency_ms"]["p50"] for s, e in sweep.items()}
+    if all(isinstance(v, int | float) for v in p50.values()):
+        choice = choose_threads(p50, {s: e["threads"] for s, e in sweep.items()})
+        typer.echo(f"T0 (report-only, decided by the gate): {choice}", err=True)
 
 
 @serve_app.command("smoke")

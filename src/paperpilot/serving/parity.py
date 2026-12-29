@@ -16,7 +16,8 @@ given. Pass/fail is decided on the QASPER queries (the protocol's "868 QASPER va
 synthetic and all queries are reported alongside. Served recall@5 (hit rate) uses the val
 file's positives; the reference recall@5 is the one stored in the rankings file. Val only: any
 other split is refused. Results go to `metrics/serving/parity-<profile>.json` (one entry per
-check, merged with the profile's earlier checks of the same models) and to MLflow (`serving`).
+check, merged with the profile's earlier checks of the same models), or with `out` to that file
+alone (Part 8 D1 evidence), and to MLflow (`serving`).
 """
 
 import logging
@@ -52,9 +53,11 @@ from paperpilot.serving.bench import (
     metrics_name,
     metrics_path,
     read_previous,
+    refuse_existing,
     require_protocol_commit,
     same_models,
     served_models,
+    write_json,
 )
 from paperpilot.serving.smoke import error_code, make_client
 from paperpilot.training.select import read_rankings
@@ -245,13 +248,17 @@ def run_parity(
     *,
     check: Check | None = None,
     split: str = SPLIT,
+    out: Path | None = None,
     log_mlflow: bool = True,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Run the parity check (default: chosen from `/v1/models`) against the API at `url`;
-    write `metrics/serving/parity-<profile>.json`, log to MLflow and return the file's stats."""
+    write `metrics/serving/parity-<profile>.json` (merged with the profile's other checks), or
+    only this check to `out` (release evidence, never overwritten), log to MLflow and return
+    the file's stats."""
     check_split(split)
     path = metrics_path(settings, "parity", profile)
+    refuse_existing(out)
     if check is not None and check not in RULES:
         raise ValueError(f"unknown check {check!r}; one of {', '.join(RULES)}")
     commit = require_protocol_commit(settings)
@@ -280,7 +287,7 @@ def run_parity(
             "split": _sha256([split_path(settings, SPLIT)]),
         },
     }
-    previous = read_previous(path)
+    previous = read_previous(path) if out is None else {}
     checks = {
         name: c
         for name, c in (previous.get("checks") or {}).items()
@@ -299,7 +306,10 @@ def run_parity(
             for name, c in sorted(checks.items())
         ],
     }
-    written = _write_metrics(settings, metrics_name("parity", profile), stats)
+    if out is None:
+        written = _write_metrics(settings, metrics_name("parity", profile), stats)
+    else:
+        written = write_json(out, stats)
     if log_mlflow:
         log_to_mlflow(
             settings,
