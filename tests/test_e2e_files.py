@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 
 from paperpilot.indexing.chunker import chunk_paper
@@ -75,8 +76,46 @@ def test_e2e_script_checks_the_release_and_the_refusal() -> None:
     assert "serve push-index --from" in text
     assert "serve smoke" in text
     assert "10001" in text
-    assert "$ROOT/configs" not in text  # the e2e release lives in the temp dir only
+    # The e2e release lives in the temp dir only; the repo's release file is only read.
+    decl = "REPO_RELEASE=$ROOT/configs/release.json"
+    assert text.count(decl) == 1 and "$ROOT/configs" not in text.replace(decl, "")
+    assert not re.search(r'>\s*"?\$REPO_RELEASE', text)
     # ports only on localhost; the API's host port is not the default 8000
     assert "API=http://127.0.0.1:$E2E_PORT" in text
     assert "E2E_PORT=${E2E_PORT:-18000}" in text
     assert "ports: !reset []" in text  # Qdrant is not published
+
+
+def test_e2e_script_pulls_qdrant_before_the_first_up() -> None:
+    text = SCRIPT.read_text()
+    pull = text.index("compose pull --quiet qdrant")
+    assert pull < text.index("compose up ")
+    assert pull < text.index("compose run ")
+    # The API image under test is never pulled: every up/run uses --pull never.
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        if "compose up " in line or "compose run " in line:
+            assert "--pull never" in line, line
+    pulls = [line for line in text.splitlines() if "compose pull" in line]
+    assert len(pulls) == 1 and "pull --quiet qdrant" in pulls[0]  # only the qdrant service
+
+
+def test_e2e_script_curls_have_timeouts() -> None:
+    text = SCRIPT.read_text()
+    assert "CURL=(curl --connect-timeout 5 --max-time 30)" in text
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    for line in code:
+        if "curl" in line and not line.startswith("CURL="):
+            raise AssertionError(f"bare curl: {line}")
+    assert text.count('"${CURL[@]}"') >= 5
+
+
+def test_e2e_script_retries_the_bundle_build_and_checks_the_refusal_exit() -> None:
+    text = SCRIPT.read_text()
+    assert "BUNDLE_ATTEMPTS=3" in text
+    assert "until docker run" in text and '"$attempt" -lt "$BUNDLE_ATTEMPTS"' in text
+    assert 'restart: "no"' in text
+    assert "{{.State.Status}} {{.State.ExitCode}}" in text
+    assert "--entrypoint sha256sum" in text and "/app/configs/release.json" in text
+    assert 'sha256 "$REPO_RELEASE"' in text

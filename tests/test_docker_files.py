@@ -151,6 +151,16 @@ def test_compose_passes_threads_and_release_file_without_defaults(
         assert name in env and env[name] is None, name  # unset in the shell: not passed
 
 
+def test_compose_passes_expected_digests_without_defaults(compose: dict[str, Any]) -> None:
+    from paperpilot.config import Settings
+
+    env = compose["services"]["api"]["environment"]
+    for field in ("serve_expected_embedder_digest", "serve_expected_reranker_digest"):
+        assert field in Settings.model_fields
+        name = f"PAPERPILOT_{field.upper()}"
+        assert name in env and env[name] is None, name
+
+
 def test_ci_docker_job_enforces_c1() -> None:
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert 'MAX_BYTES: "2000000000"' in ci

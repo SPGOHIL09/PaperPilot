@@ -11,14 +11,17 @@
 #   b. starts the compose Qdrant (project ppe2e) and seeds it with `serve push-index --from`;
 #   c. starts the API strict and checks /health, /ready, /v1/models (release, labels, digest,
 #      torch_threads), a fixture search, `serve smoke` and the non-root uid;
-#   d. restarts it with a release whose reranker digest is wrong: it must never become ready
-#      and its logs must name the reranker digest.
+#   d. restarts it with a release whose reranker digest is wrong: it must never become ready,
+#      its logs must name the reranker digest and the container must exit non-zero.
+# It also checks that the image's baked /app/configs/release.json is this checkout's file.
 #
 # The e2e release (r1 = base + ms-minilm) is a TEST FIXTURE written into the temp dir: it is not
 # a promotion and never touches configs/release.json. Ports are bound to 127.0.0.1 only (API on
 # $E2E_PORT, default 18000; Qdrant is not published). Everything this script starts belongs to
 # the compose project `ppe2e` and is removed on exit, with the temp dir.
 # Needs: docker with compose v2, curl, python3 (stdlib only). Local Mac: OrbStack works.
+# Self-contained: it must not depend on earlier CI steps having pulled images. It pulls the Qdrant
+# image itself and never pulls $IMAGE (`--pull never`), so the image under test is never replaced.
 set -euo pipefail
 
 IMAGE=${IMAGE:-paperpilot-api:dev}
@@ -30,8 +33,12 @@ THREADS=2                                # PAPERPILOT_SERVE_TORCH_THREADS, check
 MIN_CHUNKS=40
 MAX_CHUNKS=120
 
+BUNDLE_ATTEMPTS=3                        # the bundle build downloads from Hugging Face
+CURL=(curl --connect-timeout 5 --max-time 30)
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FIXTURE=$ROOT/tests/fixtures/e2e
+REPO_RELEASE=$ROOT/configs/release.json  # read only: compared with the image's baked copy
 API=http://127.0.0.1:$E2E_PORT
 
 # Only this script's settings reach compose: no pass-through from the caller's shell (keys,
@@ -39,7 +46,8 @@ API=http://127.0.0.1:$E2E_PORT
 unset PAPERPILOT_SERVE_API_KEY PAPERPILOT_LLM_MODEL PAPERPILOT_LLM_API_KEY PAPERPILOT_LLM_API_BASE \
     PAPERPILOT_LLM_MOCK_RESPONSE PAPERPILOT_RETRIEVER PAPERPILOT_RERANKER \
     PAPERPILOT_SERVE_TORCH_THREADS PAPERPILOT_RELEASE_FILE PAPERPILOT_SERVE_STRICT \
-    PAPERPILOT_BUNDLE_DIR PAPERPILOT_IMAGE PAPERPILOT_SERVE_PORT
+    PAPERPILOT_BUNDLE_DIR PAPERPILOT_IMAGE PAPERPILOT_SERVE_PORT \
+    PAPERPILOT_SERVE_EXPECTED_EMBEDDER_DIGEST PAPERPILOT_SERVE_EXPECTED_RERANKER_DIGEST
 
 WORK=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ppe2e.XXXXXX")
 WORK=$(cd "$WORK" && pwd -P)  # the real path (macOS: /var -> /private/var) for bind mounts
@@ -90,6 +98,23 @@ json() {  # json <python expression over `d`> < file-or-stdin
 
 log "image $IMAGE, work dir $WORK"
 docker image inspect "$IMAGE" >/dev/null 2>&1 || die "image $IMAGE not found (build it first)"
+
+# The image's baked release manifest must be the one in this checkout.
+sha256() {
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+}
+if [ -f "$REPO_RELEASE" ]; then
+    want=$(sha256 "$REPO_RELEASE")
+    got=$(docker run --rm --entrypoint sha256sum "$IMAGE" /app/configs/release.json | cut -d' ' -f1) ||
+        got=unreadable
+    if [ "$got" = "$want" ]; then
+        pass "baked /app/configs/release.json matches the checkout (${want:0:12})"
+    else
+        fail "baked /app/configs/release.json: $got, checkout configs/release.json: $want"
+    fi
+else
+    log "notice: $REPO_RELEASE not found; baked manifest check skipped"
+fi
 
 # ---------- a. the fixture bundle, built inside the image ----------
 mkdir -p "$WORK/data/processed" "$WORK/home" "$WORK/neg"
@@ -143,13 +168,24 @@ EOF
 
 log "a. building the fixture bundle in a throwaway container (downloads bge-small, ms-minilm)"
 start=$SECONDS
-docker run --rm --user "$(id -u):$(id -g)" -v "$WORK:/work" -w /work \
+attempt=1
+# Bounded retry for transient Hugging Face errors: the HF cache ($WORK/hf) is kept between
+# attempts, the step's outputs are removed so each attempt starts clean.
+until docker run --rm --user "$(id -u):$(id -g)" -v "$WORK:/work" -w /work \
     -e HOME=/work/home -e HF_HOME=/work/hf -e HF_HUB_OFFLINE=0 \
     -e PAPERPILOT_DEVICE=cpu -e PAPERPILOT_DATA_DIR=/work/data \
     -e PAPERPILOT_METRICS_DIR=/work/metrics -e PAPERPILOT_MODELS_DIR=/work/models \
     -e PAPERPILOT_QDRANT_LOCATION=/work/data/index/qdrant \
-    "$IMAGE" bash /work/build-bundle.sh ||
-    die "building the fixture bundle inside $IMAGE"
+    "$IMAGE" bash /work/build-bundle.sh; do
+    [ "$attempt" -lt "$BUNDLE_ATTEMPTS" ] ||
+        die "building the fixture bundle inside $IMAGE ($attempt attempts)"
+    log "bundle build attempt $attempt failed; retrying in 10 s"
+    attempt=$((attempt + 1))
+    rm -rf "$WORK/bundle" "$WORK/data/index" "$WORK/data/processed/chunks.jsonl" \
+        "$WORK/metrics" "$WORK/models" "$WORK/release.json" "$WORK/reranker-digest" \
+        "$WORK/neg/release-bad.json"
+    sleep 10
+done
 chunks=$(wc -l <"$WORK/data/processed/chunks.jsonl" | tr -d ' ')
 DIGEST=$(tr -d '\n' <"$WORK/reranker-digest")
 [ -f "$WORK/bundle/bundle.json" ] && [ -f "$WORK/bundle/release.json" ] ||
@@ -166,6 +202,9 @@ PAPERPILOT_IMAGE=$IMAGE
 PAPERPILOT_BUNDLE_DIR=$WORK/bundle
 PAPERPILOT_SERVE_PORT=$E2E_PORT
 PAPERPILOT_SERVE_STRICT=true
+# Explicit: the bundle's fixture release differs from the image's baked manifest, and strict
+# mode refuses an implicit bundle release that disagrees with it.
+PAPERPILOT_RELEASE_FILE=/bundle/release.json
 PAPERPILOT_LLM_MOCK_RESPONSE=mock answer [1]
 PAPERPILOT_LLM_API_BASE=
 PAPERPILOT_SERVE_TORCH_THREADS=$THREADS
@@ -175,11 +214,15 @@ services:
   qdrant:
     ports: !reset []
   api:
+    restart: "no"  # a refused startup exits and stays exited (checked in d)
     volumes:
       - $WORK/neg:/e2e:ro
 EOF
 
-log "b. starting Qdrant and pushing the fixture index"
+log "b. pulling and starting Qdrant, pushing the fixture index"
+# Pull Qdrant explicitly (a fresh runner may only have $IMAGE); only the qdrant service, so the
+# api image under test is never pulled or replaced (every `up`/`run` below uses --pull never).
+compose pull --quiet qdrant || die "pulling the Qdrant image"
 compose up -d --no-build --pull never --wait qdrant || die "qdrant did not become healthy"
 compose run --rm --no-deps --pull never --user "$(id -u):$(id -g)" -e HOME=/tmp \
     -v "$WORK/bundle/data/index:/seed" api \
@@ -193,20 +236,21 @@ compose up -d --no-build --pull never api
 start=$SECONDS
 code=000
 while [ $((SECONDS - start)) -lt "$READY_TIMEOUT" ]; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
+    code=$("${CURL[@]}" -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
     [ "$code" = "200" ] && break
-    if [ "$(docker inspect -f '{{.State.Restarting}}' "$(compose ps -aq api)" 2>/dev/null)" = true ]; then
-        die "the API container is restarting (startup refused?)"
+    state=$(docker inspect -f '{{.State.Status}}' "$(compose ps -aq api)" 2>/dev/null || true)
+    if [ "$state" = restarting ] || [ "$state" = exited ]; then
+        die "the API container is $state (startup refused?)"
     fi
     sleep 2
 done
 [ "$code" = "200" ] || die "/ready: $code after ${READY_TIMEOUT} s"
 pass "/ready 200 after $((SECONDS - start)) s"
 
-code=$(curl -s -o /dev/null -w '%{http_code}' "$API/health" || true)
+code=$("${CURL[@]}" -s -o /dev/null -w '%{http_code}' "$API/health" || true)
 [ "$code" = "200" ] && pass "/health 200" || fail "/health: $code"
 
-curl -sf "$API/v1/models" >"$WORK/models.json" || die "/v1/models"
+"${CURL[@]}" -sf "$API/v1/models" >"$WORK/models.json" || die "/v1/models"
 check_models() {
     local what=$1 expr=$2 want=$3 got
     got=$(json "$expr" <"$WORK/models.json" 2>&1) || got="unreadable ($got)"
@@ -226,7 +270,7 @@ python3 -I -c 'import json, sys; [print(q["paper_id"], q["query"], sep="\t") for
     "$FIXTURE/queries.json" >"$WORK/queries.tsv"
 while IFS=$'\t' read -r paper query; do
     body=$(python3 -I -c 'import json, sys; print(json.dumps({"query": sys.argv[1], "k": 5}))' "$query")
-    if ! top=$(curl -sf -H 'Content-Type: application/json' -d "$body" "$API/v1/search" |
+    if ! top=$("${CURL[@]}" -sf -H 'Content-Type: application/json' -d "$body" "$API/v1/search" |
         json "' '.join(p['paper_id'] for p in d['passages'])"); then
         fail "search '$query': request failed"
     elif [[ " $top " == *" $paper "* ]]; then
@@ -252,7 +296,7 @@ PAPERPILOT_RELEASE_FILE=/e2e/release-bad.json compose up -d --no-build --pull ne
 start=$SECONDS
 refused=0
 while [ $((SECONDS - start)) -lt "$NEG_TIMEOUT" ]; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
+    code=$("${CURL[@]}" -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
     if [ "$code" = "200" ]; then
         fail "wrong digest: /ready answered 200"
         break
@@ -267,11 +311,24 @@ while [ $((SECONDS - start)) -lt "$NEG_TIMEOUT" ]; do
 done
 if [ "$refused" = 1 ]; then
     sleep 3  # a late /ready 200 would still be a failure
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
+    code=$("${CURL[@]}" -s -o /dev/null -w '%{http_code}' "$API/ready" || true)
     if [ "$code" = "200" ]; then
         fail "wrong digest: /ready answered 200"
     else
         pass "wrong reranker digest refused in $((SECONDS - start)) s (logs name it; /ready: $code)"
+    fi
+    # The refused API must have exited non-zero (restart: "no" in the e2e override).
+    state=unknown
+    for _ in $(seq 30); do
+        state=$(docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' "$(compose ps -aq api)" \
+            2>/dev/null || echo unknown)
+        [ "${state%% *}" = exited ] && break
+        sleep 1
+    done
+    if [ "${state%% *}" = exited ] && [ "${state#* }" != 0 ]; then
+        pass "wrong digest: the API container exited (code ${state#* })"
+    else
+        fail "wrong digest: API container state '$state', expected exited with a non-zero code"
     fi
 elif [ "$FAILED" -eq 0 ]; then
     fail "wrong digest: no 'reranker digest' in the logs after ${NEG_TIMEOUT} s"

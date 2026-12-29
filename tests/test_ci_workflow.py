@@ -111,7 +111,12 @@ def test_publish_job(workflow: dict[str, Any]) -> None:
     assert login["with"]["registry"] == "ghcr.io"
     assert login["with"]["password"] == "${{ secrets.GITHUB_TOKEN }}"
     build = _step(publish, "Build and push")
-    assert build["with"]["push"] is True
+    # Pushed by digest only: no tag (sha- or :main) exists before the e2e passes.
+    assert "push" not in build["with"] and "tags" not in build["with"]
+    outputs = build["with"]["outputs"]
+    for part in ("type=image", "push-by-digest=true", "name-canonical=true", "push=true"):
+        assert part in outputs, part
+    assert "name=${{ steps.name.outputs.repo }}" in outputs
     assert build["with"]["provenance"] is True and build["with"]["sbom"] is True
     assert build["with"]["platforms"] == "linux/amd64"
     assert "IMAGE_SOURCE=" in build["with"]["build-args"]
@@ -125,13 +130,52 @@ def test_publish_job(workflow: dict[str, Any]) -> None:
 def test_main_retag_only_after_e2e_on_push_to_main(workflow: dict[str, Any]) -> None:
     steps = workflow["jobs"]["publish"]["steps"]
     names = [s.get("name", "") for s in steps]
+    e2e = next(i for i, n in enumerate(names) if n.startswith("End-to-end"))
     retag = _step(workflow["jobs"]["publish"], "Retag :main")
-    assert _norm(retag["if"]) == MAIN_PUSH
+    assert _norm(retag["if"]) == MAIN_PUSH  # never on workflow_dispatch, even from main
     assert "imagetools create" in retag["run"] and '"$REPO:main"' in retag["run"]
     assert '"$REPO@$DIGEST"' in retag["run"]
-    assert names.index("Retag :main") > next(
-        i for i, n in enumerate(names) if n.startswith("End-to-end")
-    )
-    # :main is written by the retag step only, never at build time.
-    build = _step(workflow["jobs"]["publish"], "Build and push")
-    assert ":main" not in build["with"]["tags"]
+    assert names.index("Retag :main") > e2e
+    # Retag only while main still points at this run's commit.
+    run = retag["run"]
+    assert "git ls-remote origin refs/heads/main" in run
+    assert '"$head" != "$GITHUB_SHA"' in run
+    assert run.index("ls-remote") < run.index("imagetools create")
+    assert "exit 0" in run[: run.index("imagetools create")]
+
+
+def test_sha_tag_added_only_after_e2e(workflow: dict[str, Any]) -> None:
+    publish = workflow["jobs"]["publish"]
+    names = [s.get("name", "") for s in publish["steps"]]
+    e2e = next(i for i, n in enumerate(names) if n.startswith("End-to-end"))
+    tag_step = _step(publish, "Tag sha-")
+    assert "if" not in tag_step  # every publish run (main push or manual) gets its sha- tag
+    assert names.index(tag_step["name"]) > e2e
+    assert 'imagetools create -t "$SHA_TAG" "$REPO@$DIGEST"' in tag_step["run"]
+    assert tag_step["env"]["SHA_TAG"] == "${{ steps.name.outputs.sha_tag }}"
+    # No step before the e2e writes a tag.
+    for step in publish["steps"][:e2e]:
+        assert "imagetools" not in step.get("run", ""), step.get("name")
+
+
+def test_every_job_has_a_timeout(workflow: dict[str, Any]) -> None:
+    want = {"check": 15, "gate": 10, "docker": 40, "publish": 50}
+    assert {name: job.get("timeout-minutes") for name, job in workflow["jobs"].items()} == want
+
+
+def test_publish_actions_are_pinned_by_sha() -> None:
+    text = WORKFLOW.read_text()
+    publish = text[text.index("\n  publish:\n") :]
+    uses = re.findall(r"uses:\s*(\S+)(.*)", publish)
+    assert len(uses) == 4
+    for ref, comment in uses:
+        assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", ref), ref
+        assert re.search(r"#\s*v\d+", comment), ref
+
+
+def test_docker_job_curls_have_timeouts(workflow: dict[str, Any]) -> None:
+    runs = _runs(workflow["jobs"]["docker"])
+    calls = re.findall(r"\bcurl\b[^\n]*", runs)
+    assert calls
+    for call in calls:
+        assert "--connect-timeout 5 --max-time 30" in call, call
