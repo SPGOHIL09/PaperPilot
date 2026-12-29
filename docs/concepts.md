@@ -302,8 +302,9 @@ Details in [02-chunk-index.md](parts/02-chunk-index.md#why-two-engines-qdrant--b
 server with its default HNSW settings returned a different top-5 set for 31 of them (96.43% the
 same, under the 98% bar) and lost 0.0069 Recall@5; exact (embedded) search reproduced the offline
 ranking for 868 of 868. A bigger graph (`m=32`, `ef_construct=512`) closed the gap, at about 3
-minutes of build time. The server answers in a p95 of 16 ms and the embedded index in 148 ms, but
-that is not a clean exact-versus-HNSW timing (see 13.5).
+minutes of build time. The server answers in a p95 of 25.1 ms and the embedded index in 279 ms
+(first run: 16.0 and 148 ms; latency varied between runs, 13.11), but that is not a clean
+exact-versus-HNSW timing (see 13.5).
 
 #### Go deeper
 - **Read:** Qdrant, [What is a vector database?](https://qdrant.tech/articles/what-is-a-vector-database/);
@@ -396,7 +397,7 @@ off-the-shelf `ms-minilm` alone gives +0.189 on test; the larger `bge-rr-base` i
 1.0 s limit and gains less. *Part 7 ✅ serves it* (`PAPERPILOT_RERANKER=ft-minilm`, labelled
 `candidate` in every response; the default stays `none`): the API's top-5 set equals the offline
 `ft-minilm` rows for 867 of 868 QASPER val questions (13.6), at a search p95 of 209.0 ms on MPS and
-976 ms on CPU (13.4 and [07-serving.md](parts/07-serving.md#latency-and-footprint-a-miss-is-reported-not-hidden)).
+1,019 ms on CPU in the rerun (976 ms in the first run; above Part 6's 1.0 s flag, report-only; 13.4 and [07-serving.md](parts/07-serving.md#latency-and-footprint-a-miss-is-reported-not-hidden)).
 The number needs the qualifiers of 8.7: the off-the-shelf model alone
 is 53% of the val gain and 64% of the test gain (two thirds only when it reads the raw question
 within the stage-1 paper), and of fine-tuning's extra +0.144 on val only about 40% is shown to be
@@ -709,7 +710,8 @@ abstaining and guessing is the central design tension of grounded generation (se
 *Streamed in Part 7 ✅* (13.2): the API sends the retrieved passages first and then the answer
 token by token (server-sent events). On this Mac the first token of a `qwen2.5:7b` answer arrives
 at a p50 of 5.1 s and a p95 of 6.26 s (limit 2.5 s: missed), because the model reads the whole
-prompt before it writes; the page shows the cited passages meanwhile. Citations `[n]` in the
+prompt before it writes (measured: Ollama's prompt evaluation was 4.76 s of a 4.78 s median first
+token, for a prompt of about 1,518 tokens; 13.2); the page shows the cited passages meanwhile. Citations `[n]` in the
 streamed answer are checked against the streamed passages (`invalid_citations`).
 
 #### Go deeper
@@ -1731,12 +1733,18 @@ this section is the vocabulary of that step, each idea with PaperPilot's measure
 *Measured in Part 7 ✅:* parity with the offline rankings (13.6): same top-10 order for 868 of 868
 QASPER val questions with embedded Qdrant, 867 of 868 same top-5 set with the `ft-minilm` reranker,
 and a **failed** first check for the Qdrant server with default HNSW settings (96.43% against 98%,
-13.5), fixed after the fact and disclosed. Latency: search p95 16.0 ms (server), 209.0 ms with the
-reranker on MPS, 976 ms on CPU; streamed time to first token p95 **6.26 s against a 2.5 s limit
-(missed)**; container 1.58 GB (arm64) and 1.68 GB (amd64, emulated); a clean-clone run on the
+13.5), fixed after the fact and disclosed. Latency (current rerun on commit `d241726`): search p95
+25.1 ms (server), 209.0 ms with the reranker on MPS, 1,019 ms on CPU (above the 1.0 s flag,
+report-only); streamed time to first token p95 **6.26 s against a 2.5 s limit (missed)**, now
+measured as Ollama's prompt evaluation (13.2); the container's search p95 missed on the first run
+(158 ms) and passed on the rerun (46.5 ms), so that miss did not reproduce and is unexplained
+(13.11). Container image 1.58 GB (arm64) and 1.68 GB (amd64, emulated); a clean-clone run on the
 same Mac with a verified bundle reached a streamed, cited answer (a deviation: the vectors came from
-this Mac's embedded index, not the bundle). Only the reranked MPS benchmark file was rerun on
-the final commit (`528287a`); the other metrics files say `app_git_commit: "unknown"`.
+this Mac's embedded index, not the bundle). Commit stamps: parity and the base and CPU benchmarks
+are on `d241726`, the reranked MPS file is on `528287a`, and the Docker file says
+`app_git_commit: "unknown"` (image not rebuilt for the rerun); the hand-renamed first failing P2
+file is also `"unknown"`. Latency moved a lot between two runs on a busy laptop (3.4x for the
+container L1 p95, 6x at its c=4 p95), so single p95 values are indicative.
 
 ### 13.1 API contracts, OpenAPI and a versioned `/v1`
 
@@ -1795,23 +1803,36 @@ frees the generation slot (13.4).
 **Time to first token (TTFT)** is the wait until the first token appears; **total time** includes
 the writing. For a user watching a stream, TTFT is the felt latency. It is dominated by
 **prefill**: the model must read the whole prompt before it produces any output (here five passages
-plus instructions, about 2k tokens). Measured in Part 7 (50 QASPER questions, `qwen2.5:7b` in Ollama
-on the same Mac, `ft-minilm` on): TTFT p50 5.15 s, p95 **6.26 s** against a 2.5 s limit (**missed**);
-total p50 6.73 s, p95 8.62 s. Retrieval and reranking take about 0.2 s (L2 p50 200 ms), so the
-likely cause is the prefill in Ollama (analysis, not timed separately). The design answer is to send
-the passages first so the sources are on screen during the wait; the fix for the number is a smaller
-or hosted model or a shorter prompt (not tried).
+plus instructions; measured at about 1,518 tokens, median). Measured in Part 7 (50 QASPER questions,
+`qwen2.5:7b` in Ollama on the same Mac, `ft-minilm` on): TTFT p50 5.15 s, p95 **6.26 s** against a
+2.5 s limit (**missed**); total p50 6.73 s, p95 8.62 s. Retrieval and reranking take a few tenths of
+a second, and a diagnostic now shows where the rest goes (`metrics/serving/diag-ttft.json`: 20 val
+questions, Ollama called directly with the API's prompt, Ollama's own timings): median first token
+4,777 ms, of which **prompt evaluation 4,760 ms** (about 318 tokens/s); model load about 1 ms once
+warm (5.8 s in the first row); decoding about 29 tokens/s (a median of 53.5 tokens in 1.8 s);
+retrieval in the same script about 286 ms median. So "prefill dominates" is measured, not
+inferred, and the L3 miss stands. The design answer is to send the passages first so the sources
+are on screen during the wait. Levers, **not applied**: a shorter prompt or fewer passages (prefill
+time follows prompt length), a faster model or a GPU, and prompt caching (Ollama's
+`prompt_eval_duration` is documented as the time spent evaluating uncached prompt tokens). Ollama
+already reuses a matching KV prefix on its own, but that helps little here because only the
+instruction header is shared between questions; the passages differ.
 
 #### Go deeper (13.2)
 - **Read:** FastAPI [Server-Sent Events](https://fastapi.tiangolo.com/tutorial/server-sent-events/);
   MDN [Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events);
   the [HTML Standard, Server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html);
   LiteLLM [Streaming + Async](https://docs.litellm.ai/docs/completion/stream); Ollama
-  [Streaming](https://docs.ollama.com/api/streaming).
+  [Streaming](https://docs.ollama.com/api/streaming) and the
+  [generate API](https://docs.ollama.com/api/generate) (the `prompt_eval_duration`, `eval_duration`
+  and `load_duration` fields the diagnostic reads); NVIDIA,
+  [Mastering LLM techniques: inference optimization](https://developer.nvidia.com/blog/mastering-llm-techniques-inference-optimization/)
+  (prefill and decode).
 - **Book:** *AI Engineering*, ch. 9 (inference optimization: time to first token, prefill and decode).
 - **Try it:** `uv run python playground/part7_try_it.py stream` prints a clock next to each kind of
   event. How long until the passages and until the first token? Ask the same question twice: what
-  changes and why? Then compare your first-token time with the 5.15 s median measured here.
+  changes and why? Then compare your first-token time with the 5.15 s median measured here, and
+  read `metrics/serving/diag-ttft.json`: which of its fields adds up to the first-token time?
 
 ### 13.3 Liveness versus readiness
 
@@ -1858,15 +1879,18 @@ sync functions that FastAPI runs in a threadpool):
   so the two paths cannot together exceed the provider budget.
 
 Measured (`/v1/search`, 200 questions): four clients do not do four times the work.
-Throughput is flat (66.4 requests/s at c=1, 71.7 at c=4 against a Qdrant server on MPS) and each
-request waits about four times as long (p50 15.0 ms becomes 55.7 ms), which is what serialised
-work looks like. The retrieval lock is the designed serialisation point; one MPS device would
-serialise too, and a run without the lock was not made, so the lock is not proven to be the cause.
-**Little's law** says requests in the system = throughput x latency: 71.7 per second x 55.4 ms mean
+Throughput is flat (44.2 requests/s at c=1, 47.8 at c=4 against a Qdrant server on MPS, rerun; the
+first run had 66.4 and 71.7) and each request waits about four times as long (p50 22.4 ms becomes
+83.9 ms), which is what serialised work looks like. The retrieval lock is the designed
+serialisation point; one MPS device would serialise too, and a run without the lock was not made,
+so the lock is not proven to be the cause.
+**Little's law** says requests in the system = throughput x latency: 47.75 per second x 83.1 ms mean
 = about 4 in flight. With 4 closed-loop client threads the count is 4 by construction, so this only
 confirms the numbers are consistent; it does not explain them. With the reranker on MPS it is 5.01
 requests/s at c=1 and 5.01 at c=4 (p50 200 ms becomes 796 ms, p95 830 ms; mean 0.792 s, and
-5.01 x 0.792 s = about 4); on CPU 1.11 and 1.11, p95 4.0 s.
+5.01 x 0.792 s = about 4); on CPU 1.06 and 1.05, p95 4.0 s. The CPU container went from 10.1 to 8.0
+requests/s in the first run and from 24.0 to 27.2 in the rerun, so the drop at c=4 did not
+reproduce.
 Use percentiles, not means, to judge latency (8.5).
 
 #### Go deeper (13.4)
@@ -1904,7 +1928,8 @@ Recall@5 within 0.005):
 - `m=32`, `ef_construct=512` (search effort follows `ef_construct`), rebuilt in about 3 minutes:
   **100%**, Recall@5 identical. Passed, but as a **post-hoc fix** on the same questions, with two
   knobs changed at once.
-- Speed: p95 16.0 ms on the server against 148 ms embedded (232,670 chunks). This is **not** a
+- Speed: p95 25.1 ms on the server against 279 ms embedded in the rerun (16.0 against 148 ms in the
+  first run; 232,670 chunks). This is **not** a
   clean exact-versus-HNSW comparison: embedded is Python local-mode brute force in the same process,
   the server is Rust over HTTP, both are measured end to end including query encoding, and
   server-side `exact=true` was not measured.
@@ -2112,6 +2137,68 @@ corruption, not a malicious source), and there is no signature.
   `uv run paperpilot serve fetch /tmp/bundle-demo --dest /tmp/bundle-installed`: which check refuses
   it, and what is in the message? Then `GET /v1/models` on the running API and find the three
   digests that identify what is being served.
+
+### 13.11 Benchmarking honestly: run-to-run variance, diagnosing a miss, the thread count
+
+A latency number is a measurement of one run on one machine in one state, not a property of the
+code. Part 7 ran most benchmarks twice (not the L3 stream) on an interactive laptop (a load average
+of about 3 to 4 was seen during the session, not recorded per run; other programs running) and the
+results differ: embedded search p95 148 -> 279 ms (1.9x); server L1 16.0 -> 25.1 ms (1.6x); CPU
+rerank L2 976 -> 1,018.9 ms (crossing Part 6's 1.0 s flag); the CPU container's L1 p95 158.5 ->
+46.5 ms (3.4x) and its c=4 p95 971 -> 161.7 ms (6x; 8.0 -> 27.2 requests/s, 3.4x). The 158 ms
+**miss did not reproduce**. The honest handling is to report both runs, say which file is current,
+not call the miss fixed (nothing was changed), and not invent a cause: machine load is the
+likeliest, and it was not measured. What follows: on a shared machine a single p95 can be off by
+several times (3.4x for the container L1 here, 6x at c=4). Repeat the run, report the spread, keep
+the threshold fixed (the verdicts that flipped or newly flagged are listed, not renegotiated).
+
+**Diagnosing a miss means measuring the suspected part directly.** Two guesses in the first draft
+of Part 7 were turned into measurements:
+- *Where does the first token's 5 s go?* Calling Ollama directly and reading its own timings
+  gave prompt evaluation 4,760 ms of a 4,777 ms median (13.2). A guess ("prefill dominates")
+  became a number, and the levers (shorter prompt, faster model, prompt caching) are now aimed at
+  the right thing.
+- *Why is the container's query embedding slow?* The guess "a slower CPU in the Linux VM" was
+  tested by timing one-query embedding on CPU in three settings (`diag-container-embed.json`):
+  host with 5 threads (torch's default there) **10.2 ms**; container with torch's default of 11
+  threads **48.8 ms**; container with `OMP_NUM_THREADS=5` **10.3 ms** (2 threads: 15.4 ms). The same
+  code and weights on the same CPU are 4.7 times slower with 11 threads, so the guess was wrong.
+
+**The thread count (too many threads for the work).** PyTorch parallelises a CPU operation across a
+pool of threads (sized from the CPU count it sees, which inside a container or VM can be all of
+the VM's cores). A query is a few tokens through a small model, so there is very little work per
+operation. With 11 threads each small operation is split into tiny pieces and all of them must
+finish before the next operation starts, so the slowest thread sets the pace; on a busy host some
+cores are not really free, so threads wait on each other. Capping the pool (`OMP_NUM_THREADS`, or
+`torch.set_num_threads`) removes the stragglers and fixed it in the measurement. This is the
+mechanism as I understand it; I did not test it. The effect is bounded: the difference
+(48.8 - 10.3) is about 38 ms of per-request time, so it cannot explain the 158 ms p95 by itself (the
+diagnostic's own conclusion says so). The rerun's whole-request p50 (41.5 ms) is below the
+diagnostic's embedding-only p50 (48.8 ms), so the two do not line up. The likeliest reading is that
+the cost of 11 threads depends on how busy the host is, and the diagnostic (no timestamp recorded)
+and the rerun ran at different times; "about 40 ms" is a bound under the diagnostic's conditions,
+not a constant. The diagnostic loaded the served base embedder
+(`bge-small-en-v1.5`; its first note wrongly said `qtr-hn` and was corrected). **Nothing was changed**: a thread cap in the image or in `Settings` is a candidate follow-up. A
+caution that applies to every such fix: change one thing, re-measure on a quiet machine, and keep
+the before and after.
+
+#### Go deeper (13.11)
+- **Read:** PyTorch,
+  [Performance Tuning Guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html)
+  (the "Utilize OpenMP" section: `OMP_NUM_THREADS`, CPU affinity); a PyTorch forum thread on
+  [performance collapse under concurrent CPU inference (thread oversubscription)](https://discuss.pytorch.org/t/performance-collapse-under-high-concurrency-cpu-inference-thread-oversubscription/224189);
+  Brendan Gregg, [The USE Method](https://www.brendangregg.com/usemethod.html) (check utilisation,
+  saturation and errors of each resource before guessing); Dean and Barroso,
+  [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/).
+- **Book:** *Designing Data-Intensive Applications*, ch. 1 (response-time percentiles and why a
+  single run is not a distribution); *AI Engineering*, ch. 9 (inference optimization).
+- **Try it:** write `playground/part7_threads.py` that loads `BAAI/bge-small-en-v1.5` with
+  sentence-transformers on CPU (`device="cpu"`), embeds the same 60 short questions one at a time
+  and prints the median ms per query for `torch.set_num_threads(n)` with n in 1, 2, 4, 8 and the
+  value of `torch.get_num_threads()` by default. Where is the minimum on your machine? Run it twice,
+  once with the laptop idle and once with a busy loop running in another terminal
+  (`yes > /dev/null`), and compare the two curves: which thread count suffers most under load, and
+  what does that say about trusting one benchmark run?
 
 ---
 

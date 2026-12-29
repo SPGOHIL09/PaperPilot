@@ -55,7 +55,7 @@
       "mismatch_ids": [],
       "reference": "data/eval/rankings/val-base.jsonl",
       "error_codes": {},
-      "measured_at": "2026-12-28T02:53:00+00:00",
+      "measured_at": "2026-12-28T20:01:49+00:00",
       "served": {
         "device": "mps",
         "retriever": "base",
@@ -67,20 +67,20 @@
         "llm": "ollama_chat/qwen2.5:7b",
         "default_mode": "dense",
         "app_version": "0.1.0",
-        "app_git_commit": "unknown",
+        "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
         "startup_s": {
-          "retriever": 15.578,
-          "selfcheck": 1.021,
-          "llm": 0.009,
-          "catalog": 0.423,
-          "warmup": 0.577
+          "retriever": 23.541,
+          "selfcheck": 4.538,
+          "llm": 0.071,
+          "catalog": 0.561,
+          "warmup": 0.898
         },
         "digests": {
           "embedder": "BAAI/bge-small-en-v1.5@unpinned",
           "embedder_weights": null,
           "chunks": null,
           "reranker": null,
-          "ollama": null
+          "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
         }
       },
       "digests": {

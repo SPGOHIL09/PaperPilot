@@ -8,9 +8,16 @@ bundle bullets (marked as added later). Everything after the Protocol was writte
 commit that added this file, so later edits do not move it).
 
 **Status: done on this branch.** Every number is in: the CI amd64 image size (C1) came from the PR's CI run
-(1.71 GB). The reranked MPS benchmark file was rerun on the final code
-(commit `528287a`); the other metrics files were written earlier and say
-`app_git_commit: "unknown"` (see Results).
+(1.71 GB). After the first runs, the metrics files were rerun on the final code (commit
+`d241726`): the parity files, the embedded and server base runs and the CPU rerank run carry that
+commit in `app_git_commit`. Three files do not: `bench-native-mps-server-rerank.json` stays at the
+earlier rerun on `528287a` (it holds the L3 stream run, which was not repeated);
+`bench-docker-cpu-server.json` says `app_git_commit: "unknown"` because the image was built
+earlier and not rebuilt (see Results); and `parity-native-mps-server-hnsw-default.json`, the
+hand-renamed copy of the first, failing P2 run, also says `"unknown"`. Latency moved noticeably
+between the first runs and the rerun (several times for the container); both are reported. Two diagnostics (`diag-ttft.json`,
+`diag-container-embed.json`) were added afterwards and change two explanations I had written as
+guesses.
 
 ## Goal
 
@@ -202,13 +209,19 @@ recorded as `protocol_commit` in `metrics/serving/*.json`.
   gave 100% and identical Recall@5. The thresholds did not move, the first result is kept in
   `metrics/serving/parity-native-mps-server-hnsw-default.json`, and the fix is a deviation, not a
   clean pass.
-- Latency on this Mac: `/v1/search` against a Qdrant server takes a p95 of **16.0 ms** (limit
-  100 ms; embedded Qdrant, a different code path: 148 ms). With `ft-minilm` the p95 is 209.0 ms on MPS (limit 350 ms) and
-  976 ms on CPU. **Two latency limits were missed:** streamed answers reach the first token at a
-  p95 of **6,261 ms against 2,500 ms** (p50 5,150 ms), and the CPU container's search p95 is
-  158 ms against 100 ms. The first is most likely the 7B model reading its prompt in Ollama (the
-  search part is about 0.2 s); neither miss blocks the PR under the protocol, and both are
-  reported as misses.
+- Latency on this Mac (current rerun): `/v1/search` against a Qdrant server takes a p95 of
+  **25.1 ms** (limit 100 ms; embedded Qdrant, a different code path: 279 ms, report-only). With
+  `ft-minilm` the p95 is 209.0 ms on MPS (limit 350 ms) and 1,018.9 ms on CPU, which is now above
+  Part 6's 1.0 s flag (report-only). **One latency limit is missed:** streamed answers reach the
+  first token at a p95 of **6,261 ms against 2,500 ms** (p50 5,150 ms). A diagnostic that called
+  Ollama directly measured why: about 4.76 s of a 4.78 s median first token is Ollama evaluating
+  the roughly 1,500-token prompt (about 318 tokens/s); retrieval (about 0.29 s) is separate.
+  **Latency varied run to run** on this interactive laptop (a load average of about 3 to 4 was
+  seen during the session; it was not recorded per run). The first
+  results missed a second limit, the CPU container's search p95 of 158 ms against 100 ms; the rerun
+  gave 46.5 ms and **did not reproduce the miss**. I cannot say what caused the 158 ms (machine
+  load is the likeliest, not shown), and I do not claim it is fixed. No miss blocks the PR under
+  the protocol; none was reported away.
 - It runs in a **non-root, CPU-only container** (1.58 GB arm64, 1.68 GB amd64 under emulation,
   against 2.0 GB) next to a Qdrant server under Docker Compose. A **fresh-machine test** (a clean
   clone, a verified 354 MB private bundle, Compose, vectors pushed, Ollama on the host) ended in a
@@ -228,6 +241,7 @@ recorded as `protocol_commit` in `metrics/serving/*.json`.
 | `tests/test_serving_*.py`, `tests/fixtures/openapi_v1.json` | unit and `TestClient` tests, and the OpenAPI snapshot that protects the contract (no network, no GPU) |
 | `metrics/serving/parity-<profile>.json` | the parity checks: `native-mps-embedded` (P1), `native-mps-server` (P2, passing run), `native-mps-server-rerank` (P3). `parity-native-mps-server-hnsw-default.json` is not a profile: it is a hand-renamed copy of the failed first P2 run (its `profile` field still says `native-mps-server`), kept on purpose |
 | `metrics/serving/bench-<profile>.json` | the latency runs: `native-mps-embedded`, `native-mps-server`, `native-mps-server-rerank` (stream), `native-cpu-server-rerank`, `docker-cpu-server` |
+| `metrics/serving/diag-ttft.json`, `diag-container-embed.json` | two diagnostics run after the benchmarks, not protocol checks: where the first-token wait goes (Ollama called directly, 20 val queries) and why query embedding is slow inside the container (thread count) |
 | MLflow experiment `serving` | one run per parity or benchmark invocation, with the protocol commit and the served model digests as tags (local store, not committed) |
 | `build/serving/` (git-ignored, private) | the bundle: models, BM25 index, paper catalog, `bundle.json` with a sha256 per file |
 | `data/serving/requests-YYYYMMDD.jsonl`, `feedback.jsonl` | the request and feedback logs (default `serve_log_dir`) |
@@ -294,7 +308,10 @@ LLM-written ones. The parity gate is decided on the QASPER questions.
 | P2, after the fix | same, collection rebuilt with `m=32`, `ef_construct=512` | same file | 868/868 = 100%; Recall@5 identical; synthetic 185/185 | pass, **after a post-hoc fix** |
 | P3 | server, `ft-minilm` over `base` candidates, MPS | `data/rerank/val/base/ft-minilm.jsonl` | same top-5 set 867/868 = **99.88%** (limit 97%); Recall@5 0.818 on both sides; synthetic 179/185 = 96.76% | **pass** |
 
-A CPU run of P3 (reported only in the protocol) was not made.
+A CPU run of P3 (reported only in the protocol) was not made. The three passing parity files were
+rerun on the final code (`d241726`) and gave the same results as the first runs (P1 100%, P2 100%,
+P3 99.88%). `parity-native-mps-server-hnsw-default.json` is a hand-renamed copy of the first,
+failing P2 run, so it still says `app_git_commit: "unknown"`.
 
 **The P2 story, in order.** (1) Embedded Qdrant (P1) searches by brute force, so it can match the
 offline ranking exactly, and does. (2) A Qdrant *server* builds an HNSW graph, an approximate
@@ -325,60 +342,120 @@ Read it with these qualifiers:
 
 | ID | Setup | Result | Limit | Status |
 |---|---|---|---|---|
-| L1 | `/v1/search`, dense, Qdrant server, MPS, c=1, n=200 | p50 15.0 ms, **p95 16.0 ms** | 100 ms | **pass** |
-| L1, alongside | same, embedded Qdrant | p50 144.6 ms, p95 148.3 ms | report | report-only |
-| L1, container | same, `docker-cpu-server` (embedding on CPU in the OrbStack VM, no reranker) | p50 87.3 ms, **p95 158.5 ms** (max 328.6) | 100 ms | **miss** |
-| L2 | `/v1/search` + `ft-minilm`, MPS | p50 200.2 ms, p95 **209.0 ms** | 350 ms | **pass** |
-| L2, CPU | same, `PAPERPILOT_DEVICE=cpu` (native, proxy for the container) | p50 893.4 ms, p95 976.4 ms | flag above 1,000 ms | not flagged, just under |
+| L1 | `/v1/search`, dense, Qdrant server, MPS, c=1, n=200 | p50 22.4 ms, **p95 25.1 ms** (first run: 16.0 ms) | 100 ms | **pass** |
+| L1, alongside | same, embedded Qdrant | p50 226.2 ms, p95 279.0 ms (first run: 148.3 ms) | report | report-only |
+| L1, container | same, `docker-cpu-server` (embedding on CPU in the OrbStack VM, no reranker) | p50 41.5 ms, **p95 46.5 ms** (max 50.2). **First run: p50 87.3 ms, p95 158.5 ms (max 328.6), a miss that did not reproduce** | 100 ms | **pass on the rerun; the first run missed** |
+| L2 | `/v1/search` + `ft-minilm`, MPS | p50 200.2 ms, p95 **209.0 ms** (the `528287a` run kept; first run: 230.6 ms) | 350 ms | **pass** |
+| L2, CPU | same, `PAPERPILOT_DEVICE=cpu` (native, proxy for the container) | p50 944.8 ms, p95 **1,018.9 ms** (first run: 976.4 ms) | flag above 1,000 ms | **flagged** (report-only), by 19 ms |
 | L3 | `/v1/ask/stream`, warm local Ollama `qwen2.5:7b`, `ft-minilm`, n=50 | time to first token p50 5,150 ms, **p95 6,261 ms**; total p50 6,725 ms, p95 8,619 ms; 50 of 50 ok, 0 cached | TTFT p95 2,500 ms | **miss** |
-| L4 | time to ready (sum of the service's own startup steps) | 17.6 s embedded; 20.4 s server; 8.5 s server + reranker; 10.9 s CPU + reranker; 8.1 s container (the retriever step, which loads the model, varies from 3.5 to 16.9 s between runs on the same Mac; the cause is not isolated) | report | report-only |
+| L4 | time to ready (sum of the service's own startup steps) | 29.6 s embedded; 7.7 s server; 8.5 s server + reranker; 7.8 s CPU + reranker; 4.3 s container. The retriever step, which loads the model (and, embedded, opens the local index), took 23.5 s embedded, 6.2 s server, 5.5 s CPU and 3.3 s container; in the first runs the retriever step was 15.6 s embedded, 16.9 s server and 4.3 s container (totals 17.6, 20.4 and 8.1 s). Compared step to step, the retriever step moved from 16.9 to 6.2 s on the server and from 15.6 to 23.5 s embedded, so it varies a lot between runs on the same Mac and the cause is not isolated | report | report-only |
 | L5 | `/v1/search`, c=4 | see the table below | report | report-only |
 
-**Which commit produced which file.** The reranked MPS file
-(`bench-native-mps-server-rerank.json`: L2, L3, L4 and the L5 row below) is a final rerun on commit
-`528287a` (after the review fixes) and holds the search and the stream runs together, with Ollama up
-throughout; its `app_git_commit` says so. The other metrics files (P1 to P3, the embedded and server
-base runs, the CPU run and the Docker run) were **not** rerun after the fixes; they were written
-before the code recorded its commit, so their `app_git_commit` is `"unknown"`.
+**Which commit produced which file.** The base runs (`bench-native-mps-embedded.json`,
+`bench-native-mps-server.json`), the CPU rerank run (`bench-native-cpu-server-rerank.json`) and the
+three parity files were rerun on the final code, commit `d241726`, and say so in `app_git_commit`.
+Two files differ. `bench-native-mps-server-rerank.json` (L2 on MPS, L3, its L4 and the L5 row below)
+stays at the earlier rerun on `528287a` (after the review fixes); it holds the search and the
+stream runs together, with Ollama up throughout, and was not repeated. `bench-docker-cpu-server.json`
+was rerun against the already-built container, and still says `app_git_commit: "unknown"`, because
+the image was built earlier and not rebuilt for the rerun, so I cannot tie it to a commit from the
+file. Every backup copy of the first-run files is stamped `app_git_commit: "unknown"`, so the first
+runs are `"unknown"`-stamped; they are quoted in brackets above only as the variance record, and the
+committed files now hold the rerun. One first-run figure cannot be checked from the files: the
+230.6 ms MPS rerank L2 p95 (the backup of that file equals the current one), so it comes from my
+notes of the first run, not from a file.
 
-**L3, the one that matters to a user.** Retrieval plus reranking takes about 0.2 s
-(the L2 figure), so almost all of the 5.1 s median wait is **after** the passages are chosen: the
-prompt (five passages plus instructions, about 2k tokens by Part 4's estimate) goes to a 7B model
-in Ollama on the same Mac, and the model must read all of it before it can emit one token. That is
-my analysis; I did not time the prefill separately. What the design does about it: the `passages`
-event arrives before generation, so the UI shows the cited sources while the model is still
-reading. What would change it: a hosted or smaller LLM (a Part 9 question), or a shorter prompt;
-neither was tried. The limit was missed by about 2.5 times at p95 and the cause is the generator, not
-the serving code. Under the protocol a latency miss is reported and analysed, and does not block the
-PR.
+**Run-to-run variance.** The same benchmark gave different numbers on two occasions on an
+interactive laptop (a load average of about 3 to 4 was seen during the session, not recorded per
+run; other work was running): embedded search p95 148 -> 279 ms (1.9x); server L1 16.0 -> 25.1 ms
+(1.6x); CPU rerank L2 976 -> 1,018.9 ms (this crossed the 1.0 s flag); MPS rerank L2 230.6 ms
+(first run) against 209.0 ms (`528287a`, kept). The container went the other way: L1 p95 158.5 ->
+46.5 ms (3.4x), and L5 (concurrency 4) p95 971 -> 161.7 ms (6x), throughput 8.0 -> 27.2 requests/s
+(3.4x). I read this as noise from machine load, which I did not control or measure; it is not
+shown. On a shared machine a single p95 can be off by several times (3.4x for the container L1 here,
+6x at c=4). Repeat the run, report the spread, keep the threshold fixed. No threshold changed because
+of the variance. No latency check gates anything (only parity does); for the latency checks with a
+pass/fail limit on MPS (L1, L2) the verdict was the same on both runs, and the CPU rerank is
+report-only on both (it is only now flagged). The one verdict that did flip is the container's L1,
+from a miss to a pass.
+
+**L3, the one that matters to a user.** Retrieval plus reranking takes a few tenths of a second,
+so almost all of the 5.1 s median wait is **after** the passages are chosen. I first wrote that this
+was the 7B model reading its prompt in Ollama and said I had not timed it. It is now measured
+(`diag-ttft.json`: 20 val QASPER questions, k=5, reranker on, the API's prompt sent straight to
+Ollama, Ollama's own timings): median first token 4,777 ms, of which **prompt evaluation was 4,760
+ms**; the prompt was about 1,518 tokens (p50), evaluated at about 318 tokens/s; decoding ran at about
+29 tokens/s (a median of 53.5 tokens in 1.8 s); model load was about 1 ms except in the first row
+(5.8 s, the max). Retrieval in the same script took 286 ms median (p95 421 ms), which is separate and
+also higher than the L2 figure, another sign of how much the machine's load matters. 4.78 s plus
+0.29 s is about 5.06 s, close to the 5.15 s the API measured over 50 questions. The diagnostic's
+20 questions are val QASPER questions 21 to 40, a subset of the 50 that L3 used (the benchmark takes
+`queries[warmup:warmup+n]`, questions 21 to 70). The benchmark file keeps no per-query timings, so
+the two cannot be compared question by question and the agreement is only rough. So "prompt prefill dominates the first token" is a measurement
+now, not an inference, and the L3 miss (p95 6.26 s against 2.5 s) stands: the first-token p95 is
+the same story, with the p95 of prompt evaluation alone at 5.4 s. Levers I have **not**
+applied: a shorter prompt or fewer passages (prefill time follows prompt length), a faster model or
+a GPU, and prompt (prefix) caching. On the last: Ollama already reuses a matching KV prefix
+automatically, but that helps little here because only the instruction header is shared between
+questions (the passages differ), and Ollama documents `prompt_eval_duration` as the time spent
+evaluating uncached prompt tokens. What the design does about it: the `passages` event arrives
+before generation, so the UI shows the cited sources while the model is still reading. The limit
+was missed by about 2.5 times at p95 and the cause is the generator, not the serving code. Under the
+protocol a latency miss is reported and analysed, and does not block the PR.
 
 **L1 in the container.** Docker on a Mac cannot use Metal, so the container embeds queries on CPU
-inside the OrbStack Linux VM. The likely cause of 158 ms against 16 ms is that CPU embedding (the
-p50 is 87 ms, the p95 is nearly twice that, and at c=4 the max reaches 2.1 s). I did not isolate
-it. The protocol gave CPU a reporting rule for L2 but none for L1, so the container profile fell
-under the 100 ms limit meant for MPS; I report it as a miss.
+inside the OrbStack Linux VM. The first run's L1 was a miss (p95 158.5 ms against 100 ms; p50 87 ms,
+and at c=4 the max reached 2.1 s). **The rerun did not reproduce it**: p95 46.5 ms, passing. So
+the 158 ms miss is unexplained, with machine load the likeliest cause, unproven, and I report both
+runs rather than calling it fixed. I had guessed that the container's CPU was simply slower inside
+the Linux VM. A diagnostic (`diag-container-embed.json`: single-query embedding on CPU, 59 val
+questions after one warm-up, the same code and the served base weights) **corrects that guess**: query embedding
+took a p50 of **48.8 ms in the container with torch's default 11 threads**, against 10.2 ms on the
+host (5 threads) and **10.3 ms in the container with `OMP_NUM_THREADS=5`** (15.4 ms with 2). So the
+container is not a slower CPU; it is the thread count (too many threads for the work): torch used
+11 threads for one short query. The mechanism, as I understand it and did not test: with 11 threads
+each small operation is split into tiny pieces and all of them must finish before the next one
+starts, so the slowest thread sets the pace; on a busy host some cores are not really free, so
+threads wait on each other, and capping the pool removes the stragglers. That explains at most
+about 40 ms (48.8 - 10.3) of per-request time, not the whole 158 ms, and the diagnostic file says
+so. Nothing was changed because of it: no thread cap exists in the code, the Dockerfile or
+`compose.yaml`; capping torch threads in the image or in `Settings` is a candidate follow-up, not
+done. Cautions: the diagnostic was a stand-alone script, not the API, and no timestamp was recorded
+for it. The rerun's whole-request p50 (41.5 ms) is below the diagnostic's embedding-only p50
+(48.8 ms), so the two do not line up. The likeliest reading is that the cost of 11 threads depends
+on how busy the host is, and the diagnostic and the rerun ran at different times; so "about 40 ms"
+is a bound under the diagnostic's conditions, not a constant. The diagnostic loaded the served base embedder
+(`BAAI/bge-small-en-v1.5`, the `Settings` default through `make_encoder`, from the bundle mounted in
+the container); its first note wrongly said `qtr-hn` and was corrected. The script was not saved in
+the repo. The protocol gave CPU
+a reporting rule for L2 but none for L1, so the container profile fell under the 100 ms limit meant
+for MPS.
 
-**L5, concurrency 4** (`/v1/search`, n=200, same questions at each level):
+**L5, concurrency 4** (`/v1/search`, n=200, same questions at each level; current rerun, with the
+first run's container figures quoted separately below):
 
 | Profile | c=1 requests/s | c=4 requests/s | p50 c=1 -> c=4 | p95 at c=4 |
 |---|---|---|---|---|
-| MPS, embedded Qdrant | 6.89 | 7.08 | 144.6 -> 559.7 ms | 593.2 ms |
-| MPS, Qdrant server | 66.4 | 71.7 | 15.0 -> 55.7 ms | 58.0 ms |
-| MPS, server + `ft-minilm` | 5.01 | 5.01 | 200.2 -> 796.4 ms | 830.5 ms |
-| CPU native, server + `ft-minilm` | 1.11 | 1.11 | 893.4 -> 3,539.9 ms | 4,007.5 ms |
-| container (CPU), server | 10.10 | 7.97 | 87.3 -> 428.2 ms | 971.2 ms |
+| MPS, embedded Qdrant | 4.25 | 4.62 | 226.2 -> 885.2 ms | 991.9 ms |
+| MPS, Qdrant server | 44.2 | 47.8 | 22.4 -> 83.9 ms | 88.4 ms |
+| MPS, server + `ft-minilm` (`528287a`) | 5.01 | 5.01 | 200.2 -> 796.4 ms | 830.5 ms |
+| CPU native, server + `ft-minilm` | 1.06 | 1.05 | 944.8 -> 3,791.0 ms | 3,981.8 ms |
+| container (CPU), server (`app_git_commit` unknown) | 24.0 | 27.2 | 41.5 -> 146.0 ms | 161.7 ms |
 
-Four clients do **not** do four times the work: throughput stays flat (66.4 to 71.7 requests/s),
-which is what serialised work looks like, and each request waits about four times as long. The
-retrieval lock is the designed serialisation point: query encoding, search and reranking share one
-model each, so they run one at a time. Two cautions. Little's law (71.7 per second x 55.4 ms mean =
-about 4 in flight) only confirms that the numbers are consistent with 4 closed-loop clients; with 4
-client threads the count is 4 by construction, so it does not prove the lock is the cause. And one
-MPS device would serialise the work too; I did not run a version without the lock. More clients
-only lengthen the queue, which is why
-generation is limited separately and returns 429 instead of waiting (see the concurrency model in
-the Protocol). The container's rate even drops from 10.1 to 8.0 requests/s at c=4, which I did not
-explain (CPU contention between threads is a guess).
+For the container the first run had 10.1 -> 8.0 requests/s, p50 87.3 -> 428.2 ms and a p95 of
+971.2 ms at c=4; the rerun has 2.4 to 3.4 times the throughput and a p95 about 6 times lower, and the
+drop in rate at c=4 did **not** reproduce either (it rose from 24.0 to 27.2). I have no explanation
+for either run beyond machine load and the thread count above.
+
+Four clients do **not** do four times the work: throughput stays flat (44.2 to 47.8 requests/s on
+the server), which is what serialised work looks like, and each request waits about four times as
+long (p50 22.4 -> 83.9 ms, 3.7 times). The retrieval lock is the designed serialisation point:
+query encoding, search and reranking share one model each, so they run one at a time. Two cautions.
+Little's law (47.75 per second x 83.1 ms mean = about 4 in flight) only confirms that the numbers
+are consistent with 4 closed-loop clients; with 4 client threads the count is 4 by construction,
+so it does not prove the lock is the cause. And one MPS device would serialise the work too; I did
+not run a version without the lock. More clients only lengthen the queue, which is why generation is
+limited separately and returns 429 instead of waiting (see the concurrency model in the Protocol).
 
 ### Packaging and the fresh-machine test
 
@@ -413,9 +490,9 @@ Details worth knowing:
 |---|---|
 | P1, P3 | pass |
 | P2 | failed first; passes after a disclosed post-hoc fix (HNSW `m=32`, `ef_construct=512`, tuned on the same val queries that produced the failure) |
-| L1 | pass on MPS; embedded reported; **container miss (158 ms)** |
-| L2 | pass on MPS (209.0 ms); CPU 976 ms, not flagged |
-| L3 | **miss** (6,261 ms against 2,500 ms) |
+| L1 | pass on MPS (25.1 ms on the rerun, 16.0 ms on the first); embedded reported (279 ms); container **missed on the first run (158.5 ms) and passed on the rerun (46.5 ms)**: the miss did not reproduce and is unexplained |
+| L2 | pass on MPS (209.0 ms); CPU 1,018.9 ms on the rerun (976 ms first), **flagged** above 1.0 s, report-only |
+| L3 | **miss** (6,261 ms against 2,500 ms); prompt evaluation in Ollama measured as the cause (4,760 of 4,777 ms median) |
 | L4, L5 | reported |
 | C1 | pass: local 1.58 GB arm64 / 1.68 GB amd64 (emulated); CI amd64 1.71 GB |
 | C2 | native smoke and a local container smoke pass; the CI compose job (health 200, ready 503, compose config) passes; it does not run the full smoke |
@@ -440,11 +517,20 @@ Details worth knowing:
   not probe Qdrant or the LLM on each call. By the code, with Qdrant down `/health` and `/ready`
   stay 200 and searches fail through the catch-all handler as `internal_error` (500); I did not
   trigger it. The Compose health check inherits this.
-- **Most metrics files predate the commit stamp.** Only the reranked MPS file is a rerun on the
-  final code (`528287a`); the others say `app_git_commit: "unknown"` (see the note under the latency
-  table). No client-polled time to ready was recorded either (`time_to_ready_s` is `null` in every
-  file; L4 is the sum of the service's own startup steps, and the container figure excludes
+- **Not every metrics file is stamped with the final commit.** The parity files and the base and
+  CPU benchmark files were rerun on `d241726`; the reranked MPS file is at `528287a`; the Docker
+  file says `app_git_commit: "unknown"` (image built earlier, not rebuilt); and
+  `parity-native-mps-server-hnsw-default.json` is the hand-renamed first failing run, also
+  `"unknown"`. No client-polled time to ready was recorded either (`time_to_ready_s` is `null` in
+  every file; L4 is the sum of the service's own startup steps, and the container figure excludes
   container start).
+- **Latency is noisy on this machine.** The benchmarks ran on an interactive laptop with other
+  work on it (a load average of about 3 to 4 was seen during the session, not recorded per run),
+  and the same benchmark moved by several times between two runs for the container (3.4x at L1,
+  6x at c=4 p95); the container L1 miss did not reproduce. Single p95 numbers are indicative; a
+  quiet, dedicated machine and repeated runs would be needed for tighter claims. The container's
+  torch thread count (default 11) was found to slow query embedding by about 40 ms under the
+  diagnostic's conditions (not a constant), and was left unchanged.
 - **`/health` answers only after loading finishes**, so it is a "the process is up and loaded"
   signal, not an early liveness probe during a slow startup.
 - **Bundle integrity is self-attested.** The sha256 values in `bundle.json` and the `.sha256` file
@@ -464,9 +550,11 @@ Details worth knowing:
 - **No TLS, no per-IP rate limits, no autoscaling, one shared API key**: out of scope by the
   Protocol (Parts 8 to 10). The bundle is **private**: it contains arXiv paper text and models
   trained on it; a public release would be models plus a rebuild script.
-- **Fresh-machine test on one machine** (see F1), and the container's CPU-embedding explanation
-  for the L1 miss and the prefill explanation for the L3 miss are analysis, not isolated
-  measurements.
+- **Fresh-machine test on one machine** (see F1). The L3 miss is now explained by a measurement
+  (prompt evaluation in Ollama, `diag-ttft.json`, 20 questions, Ollama called directly rather than
+  through the API). The container's first-run L1 miss (158 ms) is **not** explained: the rerun
+  passed, and the thread-count diagnostic accounts for at most about 40 ms of it (under its own
+  conditions).
 - Serving uses only an in-process answer cache (256 entries) and never writes `data/rag/llm_cache`.
 
 ## Design decisions and rejected alternatives
@@ -475,7 +563,7 @@ Details worth knowing:
 |---|---|---|
 | One service that calls the existing `Retriever`, `RerankingSearcher` and `RagPipeline` | The API cannot drift from what the evals measured; parity (P1-P3) tests exactly that | A separate "serving" implementation of search or the prompt (two codes to keep equal) |
 | Parity tests against committed rankings, with thresholds fixed in advance | A refactor or a different index could change answers silently; a number says whether it did | Eyeballing a few queries; tolerance chosen after the run |
-| Server HNSW built with `m=32`, `ef_construct=512` (constants in `qdrant.py`) | Qdrant's defaults missed P2 (96.43%); the larger graph gave 100% at about 3 minutes of build time | Keeping the defaults and relaxing the threshold (moves the goalposts); forcing exact search on the server (`exact=true`; not measured, so I cannot say what it would cost; the 148 ms embedded figure is a different code path, see 13.5) |
+| Server HNSW built with `m=32`, `ef_construct=512` (constants in `qdrant.py`) | Qdrant's defaults missed P2 (96.43%); the larger graph gave 100% at about 3 minutes of build time | Keeping the defaults and relaxing the threshold (moves the goalposts); forcing exact search on the server (`exact=true`; not measured, so I cannot say what it would cost; the 279 ms embedded figure (148 ms in the first run) is a different code path, see 13.5) |
 | One uvicorn worker, one lock around retrieval, a non-blocking semaphore around generation (default 2 slots) that fails with 429 `busy` | The models and locks live in one process; a bounded slot count protects the LLM and gives callers an immediate, typed answer instead of an unbounded queue | Several workers (each would load its own models; my reasoning, not tested); queueing generation without a bound |
 | `/v1` prefix, pydantic schemas, typed errors with a code and the request id, and an OpenAPI **snapshot test** | Clients can rely on machine-readable codes; changing the contract must be a visible diff in `tests/fixtures/openapi_v1.json` | Free-form error strings; an unversioned path |
 | Server-sent events over **POST** (`fastapi.sse`), with a small fetch-based parser in `sse.js` | Tokens reach the user as the LLM writes them; the browser's `EventSource` supports only GET, so the page reads the response stream itself | WebSockets (a heavier protocol for one-way output; not tried); waiting for the whole answer |
@@ -500,7 +588,8 @@ API contracts, OpenAPI and a versioned `/v1` (13.1); server-sent events and time
 (13.2); liveness versus readiness (13.3); bounded concurrency and 429 backpressure (13.4); exact
 versus approximate (HNSW) search, as measured (13.5); training-serving skew and parity tests
 (13.6); startup guards (13.7); container images (13.8); Compose networking, volumes and health
-checks (13.9); config-selected models, digests and the private bundle (13.10). It also reuses the
+checks (13.9); config-selected models, digests and the private bundle (13.10); benchmark variance,
+diagnosing a miss and the thread count (13.11). It also reuses the
 index manifest guard (12.4), registry aliases (12.5), the pre-registered ship rule (11.6), the
 latency budget (8.5), run isolation (12.3) and exact versus approximate search from section 6.
 
@@ -513,14 +602,21 @@ Three short explanations you need in your head:
 - **Why four clients are not faster.** Each request needs the embedding model, Qdrant and
   (optionally) the cross-encoder. These share one model object, so a lock lets one request use it
   at a time (by design; one MPS device would also serialise, and I did not test without the lock).
-  Throughput is then fixed by the work per request: 1 / 15 ms = 66 requests/s measured
-  at c=1, 71.7 at c=4, and latency is queueing time on top. The semaphore on generation is the
+  Throughput is then fixed by the work per request: 1 / 22.6 ms (the mean) = 44 requests/s
+  measured at c=1, 47.8 at c=4, and latency is queueing time on top. The semaphore on generation is the
   other half: there the work is slow (about 6 s), so waiting would pile up, and the service says
   429 at once.
 - **Time to first token is not total time.** In a stream the user sees text after the *first*
   token, so the number that matters is how long the model reads the prompt (prefill), not how long
   it writes (decode). Here the median wait is 5.1 s of a 6.7 s answer: most of the time is
-  spent before anything appears, which is why showing the passages first is a real UX gain.
+  spent before anything appears, which is why showing the passages first is a real UX gain. It is
+  measured, not assumed: calling Ollama directly, prompt evaluation was 4.76 s of a 4.78 s median
+  first token (about 1,518 tokens at about 318 tokens/s), while decoding ran at about 29 tokens/s.
+  So prompt length, not output length, is the lever for this number.
+- **Do not trust one latency run on a shared machine.** The same benchmark gave a p95 of 158 ms and
+  then 46.5 ms for the container (3.4x), and 148 ms and then 279 ms for embedded search. A single
+  p95 can be off by several times. Repeat the run, report the spread, keep the threshold fixed, and
+  do not explain a number you did not isolate.
 
 ## How to explain it in an interview
 
@@ -533,8 +629,11 @@ service returns the same rankings as my offline evals: the same top-10 order for
 questions with embedded Qdrant and the same top-5 set for 99.88% with the fine-tuned reranker. One check failed first:
 Qdrant's default HNSW index gave 96.4% against a 98% bar. I fixed it with a larger graph, kept the
 failed run in the repo and called it a post-hoc deviation. And one latency target was missed:
-time to first token is about 6 seconds against 2.5, because a local 7B model reads the prompt;
-I report that as a miss instead of moving the limit."
+time to first token is about 6 seconds against 2.5, and I measured why: the local 7B model spends
+4.8 of those seconds reading a 1,500-token prompt. I report that as a miss instead of moving the
+limit. I also report that my latency numbers moved by several times between two runs on a busy
+laptop (3.4x for the container), and that a container miss did not reproduce, rather than picking
+the better run."
 
 **Likely questions.**
 - *What does "production ready" mean in your project, and what doesn't it?* A small CPU-only
@@ -555,18 +654,29 @@ I report that as a miss instead of moving the limit."
 - *Why does approximate search differ from exact search?* HNSW walks a layered graph toward the
   query and can miss a true neighbour. A bigger graph (`m`) and more effort (`ef`) cost build time,
   memory and latency but raise recall. I have no clean exact-versus-HNSW timing: the embedded
-  index (148 ms p95) is Python local-mode brute force in the same process and the server (16 ms) is
-  Rust over HTTP, both measured end to end including query encoding, and server-side `exact=true`
+  index (279 ms p95 in the rerun, 148 ms in the first run) is Python local-mode brute force in the
+  same process and the server (25.1 ms in the rerun, 16.0 ms first) is Rust over HTTP, both measured end to end including query encoding, and server-side `exact=true`
   was not measured. The chunks of one paper (about 87 per paper) are near each other, so a top-5 set
   near its boundary is fragile (my reading).
 - *Why SSE and not WebSockets?* Output is one-way text, SSE is plain HTTP, and FastAPI supports it
   (the response sets `X-Accel-Buffering: no` and a 15 s keep-alive comment so a proxy does not
   buffer or time it out). The catch: the browser's `EventSource` only does GET, and the question
   needs a POST body, so the page reads the response stream with `fetch` and a small parser.
-- *Your first-token time is 6 s. Why, and what would you do?* Search plus rerank is about 0.2 s;
-  the rest is the 7B model in Ollama reading a roughly 2k-token prompt (analysis, not separately
-  timed). The page shows the passages first. To fix it: a smaller or hosted model, a shorter
-  prompt, or a faster prefill; I'd measure the prefill first.
+- *Your first-token time is 6 s. Why, and what would you do?* Search plus rerank is a few tenths of
+  a second; the rest is the 7B model in Ollama reading the prompt. I measured it by calling Ollama
+  directly with the API's prompt on 20 val questions: median first token 4.78 s, of which 4.76 s is
+  prompt evaluation (about 1,518 tokens at about 318 tokens/s); decode is about 29 tokens/s and model
+  load is about 1 ms once warm. The page shows the passages first. The levers, none applied: a
+  shorter prompt or fewer passages, a faster model or a GPU, prompt caching. The miss stands.
+- *The container's search was 158 ms then 46 ms. Which is true?* Both are measured: the first run
+  missed the 100 ms limit and the rerun passed at 46.5 ms (the image was not rebuilt, so that file
+  still says `app_git_commit: "unknown"`). The miss did not reproduce and I cannot explain it;
+  machine load is likely, not shown. A separate diagnostic showed the container embeds a query in
+  48.8 ms with torch's default 11 threads against 10.3 ms with `OMP_NUM_THREADS=5` (host: 10.2 ms),
+  so my first guess, "a slower CPU in the Linux VM", was wrong: it is the thread count (too many
+  threads for one short query). That explains at most about 40 ms under the diagnostic's conditions
+  (not a constant, and the diagnostic has no timestamp), not 158, and I did not change anything. A
+  cap on torch threads in the image or `Settings` is the follow-up.
 - *Liveness against readiness?* Liveness says the process answers and must never depend on models,
   or a slow load would get it killed. Readiness says it can serve: here, that the guards passed at
   startup. The image health check is liveness; the Compose health check of the API uses readiness. A limit I know: my
@@ -574,8 +684,8 @@ I report that as a miss instead of moving the limit."
 - *How do you protect the service from overload?* A bounded semaphore around generation with a
   non-blocking acquire, so the 3rd concurrent answer gets 429 `busy` immediately; a lock around
   retrieval because the models are shared. I did not add a retry-after header or per-client limits.
-- *Why is throughput flat at 4 clients?* Requests/s stays about 70 and latency grows about 4x
-  (15 ms to 56 ms p50), which is what serialised work looks like. The retrieval lock is the
+- *Why is throughput flat at 4 clients?* Requests/s stays about 45 (44.2 at c=1, 47.8 at c=4) and
+  latency grows about 3.7x (22.4 ms to 83.9 ms p50), which is what serialised work looks like. The retrieval lock is the
   designed serialisation point, but one MPS device would serialise too and I did not run without the
   lock, so I can't separate the two. Little's law only shows the numbers are consistent with 4
   closed-loop clients, not why.
@@ -600,8 +710,10 @@ I report that as a miss instead of moving the limit."
   deployment (Part 9); a live readiness probe, Qdrant snapshots for the fresh-machine path, and
   logging the stage-1 score; traces and drift monitoring (Part 10).
 - *What would you do differently?* Put the index build settings in the protocol, record a
-  client-polled time to ready, rerun every metrics file on the final commit (only the reranked MPS
-  file was; the others say `app_git_commit: "unknown"`), pin images by digest, and sign the bundle.
+  client-polled time to ready, rebuild the image before the container benchmark so that file is
+  stamped (it says `app_git_commit: "unknown"`), benchmark on a quiet machine with repeated runs
+  (the container's p95 moved 3.4x between two runs), cap torch threads in the container, pin images by
+  digest, and sign the bundle.
 - *What did review change?* Paper-scoped questions now give the model the suffixed query too (as in
   Part 4), not only the retriever; the SSE stream is an async generator closed explicitly on client
   disconnect; there is one shared LLM rate limiter for `/v1/ask` and the stream; `serve fetch` drops
@@ -611,7 +723,10 @@ I report that as a miss instead of moving the limit."
 
 **Process lessons.** Pre-register the thresholds; a miss then means something and the fix has to
 be disclosed as a deviation. Test the service against the offline results it claims to reproduce.
-Keep the failing run. Report a missed latency target with its likely cause. Check what your
+Keep the failing run. Report a missed latency target with its likely cause, and then measure the
+cause when you can (the first-token wait started as an inference and became a measurement; the
+"slower CPU in the container" guess turned out to be wrong). Repeat latency runs: a miss that does
+not reproduce is a finding, not something to hide or to declare fixed. Check what your
 tooling keeps: an earlier draft of this part had a latency run missing from its metrics file (a
 merge rule dropped it), and only a rerun on the final commit put both runs in one committed file.
 
@@ -680,8 +795,10 @@ need no running service.
    -0.0069 of 868? Which two numbers failed, and against which thresholds?
 2. **Why four clients are not faster (5 min).** `uv run python playground/part7_try_it.py lock`
    reads the benchmark files and prints throughput and p50 at c=1 and c=4. Predict the ratio of the
-   two p50s if the work were fully serialised, then compare it with the table. Which profile is the
-   outlier, and what could cause it?
+   two p50s if the work were fully serialised, then compare it with the table. Which profile is
+   furthest from that ratio (the container, at about 3.5), and what could cause it? Then compare the
+   `diag-container-embed.json` thread counts: why would 11 threads for one short query be slower
+   than 5?
 3. **Approximate search by hand (10 min, numpy only).** `uv run python playground/part7_try_it.py ann`
    builds a toy clustered index over 50,000 vectors and prints "same top-5 set" against the share of
    data scanned. At how many probes does it reach 98%? Make the clusters fuzzier (the `0.7` spread)

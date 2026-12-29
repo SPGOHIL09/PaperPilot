@@ -1,0 +1,10 @@
+{
+  "note": "Single-query embedding time (served base embedder BAAI/bge-small-en-v1.5 (Settings default, as loaded by make_encoder), device cpu, 59 val QASPER queries after 1 warm-up), same code and weights, measured with playground-style script; docker image paperpilot-api:dev (aarch64, OrbStack VM, 11 CPUs)",
+  "host_cpu_5_threads_default": {"p50_ms": 10.2, "p95_ms": 11.2},
+  "container_default_11_threads": {"p50_ms": 48.8, "p95_ms": 53.5},
+  "container_omp_num_threads_5": {"p50_ms": 10.3, "p95_ms": 14.1},
+  "container_omp_num_threads_2": {"p50_ms": 15.4, "p95_ms": 18.7},
+  "conclusion": "the container's slow query embedding is the torch thread count (default 11 threads for one short query), not a slower CPU: 48.8 ms at 11 threads vs 10.3 ms at 5. That explains at most about 40 ms of per-request time under these conditions; it does not explain the 158 ms p95 of the first docker L1 run (a miss that did not reproduce: the rerun gave 46.5 ms)",
+  "no_timestamp": "no timestamp was recorded for this diagnostic, so it cannot be tied to a machine-load state; the cost of 11 threads likely depends on how busy the host is, so about 40 ms is a bound under these conditions, not a constant",
+  "nothing_changed": "no code or threshold was changed because of this; it is a candidate follow-up"
+}

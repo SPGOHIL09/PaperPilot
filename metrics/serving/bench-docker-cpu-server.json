@@ -16,11 +16,11 @@
     "app_version": "0.1.0",
     "app_git_commit": "unknown",
     "startup_s": {
-      "retriever": 4.274,
-      "selfcheck": 2.805,
-      "llm": 0.064,
-      "catalog": 0.02,
-      "warmup": 0.92
+      "retriever": 3.316,
+      "selfcheck": 0.853,
+      "llm": 0.065,
+      "catalog": 0.013,
+      "warmup": 0.08
     },
     "digests": {
       "embedder": "BAAI/bge-small-en-v1.5@unpinned",
@@ -43,7 +43,7 @@
         1,
         4
       ],
-      "measured_at": "2026-12-28T15:14:15+00:00",
+      "measured_at": "2026-12-29T00:37:12+00:00",
       "served": {
         "device": "cpu",
         "retriever": "base",
@@ -57,11 +57,11 @@
         "app_version": "0.1.0",
         "app_git_commit": "unknown",
         "startup_s": {
-          "retriever": 4.274,
-          "selfcheck": 2.805,
-          "llm": 0.064,
-          "catalog": 0.02,
-          "warmup": 0.92
+          "retriever": 3.316,
+          "selfcheck": 0.853,
+          "llm": 0.065,
+          "catalog": 0.013,
+          "warmup": 0.08
         },
         "digests": {
           "embedder": "BAAI/bge-small-en-v1.5@unpinned",
@@ -77,14 +77,14 @@
           "ok": 200,
           "errors": 0,
           "error_codes": {},
-          "wall_s": 19.809,
-          "requests_per_s": 10.097,
+          "wall_s": 8.319,
+          "requests_per_s": 24.042,
           "latency_ms": {
             "n": 200,
-            "p50": 87.2875,
-            "p95": 158.4784,
-            "mean": 98.9647,
-            "max": 328.649
+            "p50": 41.4997,
+            "p95": 46.4847,
+            "mean": 41.5437,
+            "max": 50.2436
           }
         },
         "4": {
@@ -92,14 +92,14 @@
           "ok": 200,
           "errors": 0,
           "error_codes": {},
-          "wall_s": 25.082,
-          "requests_per_s": 7.974,
+          "wall_s": 7.353,
+          "requests_per_s": 27.201,
           "latency_ms": {
             "n": 200,
-            "p50": 428.1962,
-            "p95": 971.2483,
-            "mean": 498.8634,
-            "max": 2105.762
+            "p50": 146.0323,
+            "p95": 161.7328,
+            "mean": 145.9754,
+            "max": 166.6805
           }
         }
       },
@@ -107,9 +107,9 @@
         {
           "id": "L1",
           "measure": "search p95 ms, dense, no rerank, c=1",
-          "value": 158.4784,
+          "value": 46.4847,
           "limit": 100.0,
-          "status": "fail",
+          "status": "pass",
           "note": "",
           "n": 200,
           "protocol_n": 200
@@ -117,11 +117,11 @@
         {
           "id": "L5",
           "measure": "search requests/s and p95 ms, c=4",
-          "value": 7.974,
+          "value": 27.201,
           "limit": null,
           "status": "report-only",
           "note": "",
-          "p95_ms": 971.2483,
+          "p95_ms": 161.7328,
           "n": 200
         }
       ]
@@ -131,9 +131,9 @@
     {
       "id": "L1",
       "measure": "search p95 ms, dense, no rerank, c=1",
-      "value": 158.4784,
+      "value": 46.4847,
       "limit": 100.0,
-      "status": "fail",
+      "status": "pass",
       "note": "",
       "n": 200,
       "protocol_n": 200
@@ -141,21 +141,21 @@
     {
       "id": "L5",
       "measure": "search requests/s and p95 ms, c=4",
-      "value": 7.974,
+      "value": 27.201,
       "limit": null,
       "status": "report-only",
       "note": "",
-      "p95_ms": 971.2483,
+      "p95_ms": 161.7328,
       "n": 200
     },
     {
       "id": "L4",
       "measure": "time to ready s (service startup steps)",
-      "value": 8.083,
+      "value": 4.327,
       "limit": null,
       "status": "report-only",
       "note": "not polled: sum of /v1/models app.startup_s",
-      "server_startup_s": 8.083
+      "server_startup_s": 4.327
     }
   ]
 }

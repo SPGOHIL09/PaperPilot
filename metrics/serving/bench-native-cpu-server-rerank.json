@@ -14,21 +14,21 @@
     "llm": "ollama_chat/qwen2.5:7b",
     "default_mode": "dense",
     "app_version": "0.1.0",
-    "app_git_commit": "unknown",
+    "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
     "startup_s": {
-      "retriever": 7.338,
-      "selfcheck": 1.021,
-      "reranker": 0.154,
-      "llm": 0.01,
-      "catalog": 0.668,
-      "warmup": 1.673
+      "retriever": 5.49,
+      "selfcheck": 0.785,
+      "reranker": 0.119,
+      "llm": 0.014,
+      "catalog": 0.483,
+      "warmup": 0.883
     },
     "digests": {
       "embedder": "BAAI/bge-small-en-v1.5@unpinned",
       "embedder_weights": null,
       "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
       "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
-      "ollama": null
+      "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
     }
   },
   "time_to_ready_s": null,
@@ -44,7 +44,7 @@
         1,
         4
       ],
-      "measured_at": "2026-12-28T15:07:19+00:00",
+      "measured_at": "2026-12-28T20:15:25+00:00",
       "served": {
         "device": "cpu",
         "retriever": "base",
@@ -56,21 +56,21 @@
         "llm": "ollama_chat/qwen2.5:7b",
         "default_mode": "dense",
         "app_version": "0.1.0",
-        "app_git_commit": "unknown",
+        "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
         "startup_s": {
-          "retriever": 7.338,
-          "selfcheck": 1.021,
-          "reranker": 0.154,
-          "llm": 0.01,
-          "catalog": 0.668,
-          "warmup": 1.673
+          "retriever": 5.49,
+          "selfcheck": 0.785,
+          "reranker": 0.119,
+          "llm": 0.014,
+          "catalog": 0.483,
+          "warmup": 0.883
         },
         "digests": {
           "embedder": "BAAI/bge-small-en-v1.5@unpinned",
           "embedder_weights": null,
           "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
           "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
-          "ollama": null
+          "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
         }
       },
       "levels": {
@@ -79,14 +79,14 @@
           "ok": 200,
           "errors": 0,
           "error_codes": {},
-          "wall_s": 180.201,
-          "requests_per_s": 1.11,
+          "wall_s": 189.058,
+          "requests_per_s": 1.058,
           "latency_ms": {
             "n": 200,
-            "p50": 893.42,
-            "p95": 976.3908,
-            "mean": 900.9854,
-            "max": 1213.4851
+            "p50": 944.765,
+            "p95": 1018.9061,
+            "mean": 945.2724,
+            "max": 1174.7747
           }
         },
         "4": {
@@ -94,14 +94,14 @@
           "ok": 200,
           "errors": 0,
           "error_codes": {},
-          "wall_s": 180.537,
-          "requests_per_s": 1.108,
+          "wall_s": 190.356,
+          "requests_per_s": 1.051,
           "latency_ms": {
             "n": 200,
-            "p50": 3539.8739,
-            "p95": 4007.5012,
-            "mean": 3585.291,
-            "max": 5717.0383
+            "p50": 3791.0477,
+            "p95": 3981.7981,
+            "mean": 3777.3721,
+            "max": 4312.9628
           }
         }
       },
@@ -109,21 +109,21 @@
         {
           "id": "L2",
           "measure": "search p95 ms with reranker ft-minilm, c=1",
-          "value": 976.3908,
+          "value": 1018.9061,
           "limit": 350.0,
           "status": "report-only",
           "note": "device cpu: reported; flagged if p95 > 1000 ms",
-          "flagged": false,
+          "flagged": true,
           "n": 200
         },
         {
           "id": "L5",
           "measure": "search requests/s and p95 ms, c=4",
-          "value": 1.108,
+          "value": 1.051,
           "limit": null,
           "status": "report-only",
           "note": "",
-          "p95_ms": 4007.5012,
+          "p95_ms": 3981.7981,
           "n": 200
         }
       ]
@@ -133,31 +133,31 @@
     {
       "id": "L2",
       "measure": "search p95 ms with reranker ft-minilm, c=1",
-      "value": 976.3908,
+      "value": 1018.9061,
       "limit": 350.0,
       "status": "report-only",
       "note": "device cpu: reported; flagged if p95 > 1000 ms",
-      "flagged": false,
+      "flagged": true,
       "n": 200
     },
     {
       "id": "L5",
       "measure": "search requests/s and p95 ms, c=4",
-      "value": 1.108,
+      "value": 1.051,
       "limit": null,
       "status": "report-only",
       "note": "",
-      "p95_ms": 4007.5012,
+      "p95_ms": 3981.7981,
       "n": 200
     },
     {
       "id": "L4",
       "measure": "time to ready s (service startup steps)",
-      "value": 10.864,
+      "value": 7.774,
       "limit": null,
       "status": "report-only",
       "note": "not polled: sum of /v1/models app.startup_s",
-      "server_startup_s": 10.864
+      "server_startup_s": 7.774
     }
   ]
 }

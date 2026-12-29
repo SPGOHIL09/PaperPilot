@@ -57,7 +57,7 @@
       ],
       "reference": "data/rerank/val/base/ft-minilm.jsonl",
       "error_codes": {},
-      "measured_at": "2026-12-28T03:02:55+00:00",
+      "measured_at": "2026-12-28T20:08:30+00:00",
       "served": {
         "device": "mps",
         "retriever": "base",
@@ -69,21 +69,21 @@
         "llm": "ollama_chat/qwen2.5:7b",
         "default_mode": "dense",
         "app_version": "0.1.0",
-        "app_git_commit": "unknown",
+        "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
         "startup_s": {
-          "retriever": 3.546,
-          "selfcheck": 0.23,
-          "reranker": 0.237,
-          "llm": 0.008,
-          "catalog": 0.404,
-          "warmup": 0.192
+          "retriever": 4.867,
+          "selfcheck": 0.26,
+          "reranker": 0.202,
+          "llm": 0.02,
+          "catalog": 0.526,
+          "warmup": 0.227
         },
         "digests": {
           "embedder": "BAAI/bge-small-en-v1.5@unpinned",
           "embedder_weights": null,
           "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
           "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
-          "ollama": null
+          "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
         }
       },
       "digests": {
