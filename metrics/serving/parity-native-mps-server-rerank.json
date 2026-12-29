@@ -1,0 +1,103 @@
+{
+  "profile": "native-mps-server-rerank",
+  "split": "val",
+  "protocol_commit": "6e709c190bbf0534630753719b888a6a4e4271a8",
+  "protocol": "docs/parts/07-serving.md",
+  "note": "val queries also used for model selection: a parity check, not a held-out claim",
+  "checks": {
+    "P3": {
+      "check": "P3",
+      "rule": {
+        "match": "same top-5 set",
+        "min_rate": 0.97,
+        "recall@5_tolerance": null,
+        "gate_queries": "qasper"
+      },
+      "status": "pass",
+      "reasons": [],
+      "note": "",
+      "groups": {
+        "qasper": {
+          "queries": 868,
+          "matches": 867,
+          "match_rate": 0.9988,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.818,
+            "reference": 0.818,
+            "diff": 0.0
+          }
+        },
+        "synthetic": {
+          "queries": 185,
+          "matches": 179,
+          "match_rate": 0.9676,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.8162,
+            "reference": 0.8162,
+            "diff": 0.0
+          }
+        },
+        "all": {
+          "queries": 1053,
+          "matches": 1046,
+          "match_rate": 0.9934,
+          "errors": 0,
+          "recall@5": {
+            "served": 0.8177,
+            "reference": 0.8177,
+            "diff": 0.0
+          }
+        }
+      },
+      "mismatches": 1,
+      "mismatch_ids": [
+        "qasper:aa7d327ef98f9f9847b447d4def04889b4508d7a"
+      ],
+      "reference": "data/rerank/val/base/ft-minilm.jsonl",
+      "error_codes": {},
+      "measured_at": "2026-12-28T20:08:30+00:00",
+      "served": {
+        "device": "mps",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "server",
+        "reranker": "ft-minilm",
+        "reranker_label": "candidate",
+        "reranker_candidates": 50,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
+        "startup_s": {
+          "retriever": 4.867,
+          "selfcheck": 0.26,
+          "reranker": 0.202,
+          "llm": 0.02,
+          "catalog": 0.526,
+          "warmup": 0.227
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+          "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+          "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
+        }
+      },
+      "digests": {
+        "reference": "8414ad2af0822abc088645fead2a116500f8cb4d2a9607c3a8f4b4decd4f62fa",
+        "split": "c9f65881ee315f324481ddc218ab006ffcdf71a98d9448ed0e32bd3f3af12b0e"
+      }
+    }
+  },
+  "thresholds": [
+    {
+      "id": "P3",
+      "status": "pass",
+      "reasons": [],
+      "note": ""
+    }
+  ]
+}

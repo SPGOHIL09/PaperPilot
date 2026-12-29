@@ -1,0 +1,110 @@
+# PaperPilot serving stack (Part 7): Qdrant server + the API, ports bound to localhost only.
+#   docker compose up -d                      # needs the bundle in ./build/serving (serve fetch)
+# The Qdrant server starts empty: copy the vectors into it once (they persist in the volume).
+#   From the repo (the embedded index in data/index/qdrant):
+#     uv run paperpilot serve push-index --to http://127.0.0.1:6333
+#   From a bundle built with `serve bundle --with-index` (no repo data needed; the folder is
+#   mounted read-write because embedded Qdrant locks it, and as your user so it can):
+#     docker compose run --rm --user "$(id -u):$(id -g)" \
+#       -v "$PWD/build/serving/data/index:/seed" api \
+#       paperpilot serve push-index --from /seed/qdrant
+#   then `docker compose restart api` if it started before the push.
+# Secrets (API keys) are passed through from the shell / .env at run time, never baked in.
+name: paperpilot
+
+services:
+  qdrant:
+    # >= v1.16 stores collection metadata (the index manifest); minor matches qdrant-client 1.20.
+    image: qdrant/qdrant:v1.20.4
+    volumes:
+      - qdrant-storage:/qdrant/storage
+    ports:
+      - "127.0.0.1:6333:6333"  # for `serve push-index` from the host; not exposed on the LAN
+    healthcheck:
+      # The image has bash but no curl: a raw HTTP request to /readyz.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/6333
+          && printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3
+          && read -r status <&3 && [[ $$status == *" 200 "* ]]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    image: paperpilot-api:dev
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    environment:
+      PAPERPILOT_QDRANT_LOCATION: http://qdrant:6333
+      # A host Ollama on a Mac (Docker cannot use Metal); any LiteLLM endpoint works.
+      # The default applies only when unset (`-`, not `:-`): an empty value means no api_base.
+      PAPERPILOT_LLM_API_BASE: ${PAPERPILOT_LLM_API_BASE-http://host.docker.internal:11434}
+      PAPERPILOT_SERVE_STRICT: ${PAPERPILOT_SERVE_STRICT:-true}
+      # Passed through only when set in the shell or .env (no defaults, no secrets in this file).
+      PAPERPILOT_SERVE_API_KEY:
+      PAPERPILOT_LLM_MODEL:
+      PAPERPILOT_LLM_API_KEY:
+      PAPERPILOT_LLM_MOCK_RESPONSE:
+      PAPERPILOT_RETRIEVER:
+      PAPERPILOT_RERANKER:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${PAPERPILOT_BUNDLE_DIR:-./build/serving}:/bundle:ro
+      - api-logs:/logs
+    ports:
+      - "127.0.0.1:${PAPERPILOT_SERVE_PORT:-8000}:8000"
+    healthcheck:
+      # /ready: models loaded and every startup guard passed (loading takes a while on CPU).
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=4)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    mem_limit: 3g
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  # Optional containerised Ollama (`docker compose --profile ollama up`): Linux hosts only, with
+  # an NVIDIA GPU. On a Mac use the host Ollama instead (Metal is not available in Docker).
+  # Then set PAPERPILOT_LLM_API_BASE=http://ollama:11434.
+  ollama:
+    profiles: [ollama]
+    image: ollama/ollama:0.40.26
+    volumes:
+      - ollama-models:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  qdrant-storage:
+  api-logs:
+  ollama-models:

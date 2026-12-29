@@ -1,0 +1,44 @@
+{
+  "note": "val QASPER queries 21.., k=5, Ollama called directly with the API's prompt; Ollama's own timings",
+  "n": 20,
+  "model": "qwen2.5:7b",
+  "reranker": true,
+  "num_ctx": 8192,
+  "retrieval_ms": {
+    "p50": 285.9,
+    "p95": 420.8,
+    "max": 504.5
+  },
+  "first_token_ms": {
+    "p50": 4777.2,
+    "p95": 5454.4,
+    "max": 11710.2
+  },
+  "load_ms": {
+    "p50": 1.0,
+    "p95": 1.2,
+    "max": 5832.3
+  },
+  "prompt_tokens": {
+    "p50": 1518.5,
+    "p95": 1694,
+    "max": 1714
+  },
+  "prompt_eval_ms": {
+    "p50": 4760.2,
+    "p95": 5421.9,
+    "max": 5855.1
+  },
+  "gen_tokens": {
+    "p50": 53.5,
+    "p95": 80,
+    "max": 96
+  },
+  "decode_ms": {
+    "p50": 1818.8,
+    "p95": 2788.9,
+    "max": 3309.8
+  },
+  "decode_tokens_per_s_median": 29.3,
+  "prompt_tokens_per_s_median": 317.7
+}

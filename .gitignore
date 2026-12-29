@@ -23,6 +23,7 @@ htmlcov/
 mlruns/
 mlflow.db
 models/
+build/
 qdrant_storage/
 
 # OS / editors

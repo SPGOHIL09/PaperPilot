@@ -1,0 +1,14 @@
+.git
+.venv
+data
+models
+mlruns
+mlflow.db
+playground
+build
+.env
+.env.*
+.dvc/config.local
+notebooks
+tests
+__pycache__

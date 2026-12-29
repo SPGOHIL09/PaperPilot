@@ -1,0 +1,161 @@
+{
+  "profile": "native-mps-embedded",
+  "protocol_commit": "6e709c190bbf0534630753719b888a6a4e4271a8",
+  "protocol": "docs/parts/07-serving.md",
+  "note": "val queries only; latency in ms (client wall time), p95 = nearest rank",
+  "served": {
+    "device": "mps",
+    "retriever": "base",
+    "retriever_label": "default",
+    "qdrant": "embedded",
+    "reranker": null,
+    "reranker_label": null,
+    "reranker_candidates": null,
+    "llm": "ollama_chat/qwen2.5:7b",
+    "default_mode": "dense",
+    "app_version": "0.1.0",
+    "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
+    "startup_s": {
+      "retriever": 23.541,
+      "selfcheck": 4.538,
+      "llm": 0.071,
+      "catalog": 0.561,
+      "warmup": 0.898
+    },
+    "digests": {
+      "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+      "embedder_weights": null,
+      "chunks": null,
+      "reranker": null,
+      "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
+    }
+  },
+  "time_to_ready_s": null,
+  "runs": {
+    "search": {
+      "endpoint": "search",
+      "path": "/v1/search",
+      "mode": "dense",
+      "n": 200,
+      "warmup": 20,
+      "queries": "qasper val, file order; warm-up = the first 20",
+      "concurrency": [
+        1,
+        4
+      ],
+      "measured_at": "2026-12-28T20:03:27+00:00",
+      "served": {
+        "device": "mps",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "embedded",
+        "reranker": null,
+        "reranker_label": null,
+        "reranker_candidates": null,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "d24172677281481c20998374e4303157cf1d2fc0",
+        "startup_s": {
+          "retriever": 23.541,
+          "selfcheck": 4.538,
+          "llm": 0.071,
+          "catalog": 0.561,
+          "warmup": 0.898
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": null,
+          "reranker": null,
+          "ollama": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e"
+        }
+      },
+      "levels": {
+        "1": {
+          "requests": 200,
+          "ok": 200,
+          "errors": 0,
+          "error_codes": {},
+          "wall_s": 47.098,
+          "requests_per_s": 4.246,
+          "latency_ms": {
+            "n": 200,
+            "p50": 226.2499,
+            "p95": 278.9861,
+            "mean": 235.4686,
+            "max": 341.1268
+          }
+        },
+        "4": {
+          "requests": 200,
+          "ok": 200,
+          "errors": 0,
+          "error_codes": {},
+          "wall_s": 43.284,
+          "requests_per_s": 4.621,
+          "latency_ms": {
+            "n": 200,
+            "p50": 885.2216,
+            "p95": 991.8871,
+            "mean": 861.1522,
+            "max": 1316.4883
+          }
+        }
+      },
+      "thresholds": [
+        {
+          "id": "L1",
+          "measure": "search p95 ms, dense, no rerank, c=1",
+          "value": 278.9861,
+          "limit": 100.0,
+          "status": "report-only",
+          "note": "embedded Qdrant, dense: reported alongside L1",
+          "n": 200,
+          "protocol_n": 200
+        },
+        {
+          "id": "L5",
+          "measure": "search requests/s and p95 ms, c=4",
+          "value": 4.621,
+          "limit": null,
+          "status": "report-only",
+          "note": "",
+          "p95_ms": 991.8871,
+          "n": 200
+        }
+      ]
+    }
+  },
+  "thresholds": [
+    {
+      "id": "L1",
+      "measure": "search p95 ms, dense, no rerank, c=1",
+      "value": 278.9861,
+      "limit": 100.0,
+      "status": "report-only",
+      "note": "embedded Qdrant, dense: reported alongside L1",
+      "n": 200,
+      "protocol_n": 200
+    },
+    {
+      "id": "L5",
+      "measure": "search requests/s and p95 ms, c=4",
+      "value": 4.621,
+      "limit": null,
+      "status": "report-only",
+      "note": "",
+      "p95_ms": 991.8871,
+      "n": 200
+    },
+    {
+      "id": "L4",
+      "measure": "time to ready s (service startup steps)",
+      "value": 29.609,
+      "limit": null,
+      "status": "report-only",
+      "note": "not polled: sum of /v1/models app.startup_s",
+      "server_startup_s": 29.609
+    }
+  ]
+}

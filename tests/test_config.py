@@ -27,6 +27,38 @@ def test_reranker_settings() -> None:
     assert s.rerank_dir == Path("data/rerank")
 
 
+def test_serving_settings() -> None:
+    s = Settings(_env_file=None)
+    assert s.qdrant_api_key is None
+    assert s.llm_api_base is None
+    assert s.llm_timeout_s == pytest.approx(60.0)
+    assert s.llm_mock_response is None
+    assert s.serve_host == "127.0.0.1"
+    assert s.serve_port == 8000
+    assert s.serve_llm_retries == 1
+    assert s.serve_llm_rpm == 0
+    assert s.serve_max_concurrent_answers == 2
+    assert s.serve_max_k == 10
+    assert s.serve_answer_cache_size == 256
+    assert s.serve_api_key is None
+    assert s.serve_cors_origins == []
+    assert s.serve_log_dir == Path("data/serving")
+    assert s.serve_log_queries is True
+    assert s.serve_strict is True
+    assert s.serve_expected_embedder_digest is None
+    assert s.serve_expected_reranker_digest is None
+    assert s.serve_bundle_dir == Path("build/serving")
+    assert s.serve_bundle_url is None
+
+
+def test_serving_secrets_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "serve-secret")
+    monkeypatch.setenv("PAPERPILOT_QDRANT_API_KEY", "qdrant-secret")
+    s = Settings(_env_file=None)
+    assert "serve-secret" not in repr(s)
+    assert "qdrant-secret" not in repr(s)
+
+
 def test_eval_settings() -> None:
     s = Settings(_env_file=None)
     assert s.eval_dir == Path("data/eval")
@@ -62,3 +94,39 @@ def test_submitted_before() -> None:
     assert (date.today() - default).days >= 28  # at least a month back, for ar5iv's lag
     pinned = Settings(_env_file=None, arxiv_submitted_before=date(2025, 6, 1))
     assert pinned.submitted_before() == date(2025, 6, 1)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "qdrant_api_key",
+        "llm_api_base",
+        "llm_api_key",
+        "judge_api_key",
+        "llm_mock_response",
+        "serve_api_key",
+        "serve_bundle_url",
+        "serve_expected_embedder_digest",
+        "serve_expected_reranker_digest",
+    ],
+)
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_empty_env_is_unset(monkeypatch: pytest.MonkeyPatch, field: str, empty: str) -> None:
+    monkeypatch.setenv(f"PAPERPILOT_{field.upper()}", empty)
+    assert getattr(Settings(_env_file=None), field) is None
+    assert getattr(Settings(_env_file=None, **{field: empty}), field) is None
+
+
+def test_empty_log_dir_keeps_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_LOG_DIR", "")
+    assert Settings(_env_file=None).serve_log_dir == Path("data/serving")
+    monkeypatch.setenv("PAPERPILOT_SERVE_LOG_DIR", "/logs")
+    assert Settings(_env_file=None).serve_log_dir == Path("/logs")
+
+
+def test_set_values_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "k")
+    monkeypatch.setenv("PAPERPILOT_LLM_API_BASE", "http://host:11434")
+    s = Settings(_env_file=None)
+    assert s.serve_api_key is not None and s.serve_api_key.get_secret_value() == "k"
+    assert s.llm_api_base == "http://host:11434"

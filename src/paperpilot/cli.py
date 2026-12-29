@@ -8,6 +8,7 @@ import typer
 
 from paperpilot import __version__
 from paperpilot.config import Settings, get_settings
+from paperpilot.serving.cli import serve_app
 from paperpilot.utils.device import resolve_device
 
 app = typer.Typer(help="PaperPilot - RAG over AI research papers.", no_args_is_help=True)
@@ -1156,6 +1157,11 @@ def reranker_final(
         cell = _primary_cell({"dense": r["comparison"]})
         typer.echo(f"{name} - none on test ({r['role']}): QASPER dense recall@5 {cell}")
     typer.echo(f"Wrote metrics/{pipeline.FINAL_TEST}.json (reopened: {stats['reopened']})")
+
+
+# ---------- Part 7: serving ----------
+
+app.add_typer(serve_app, name="serve")
 
 
 if __name__ == "__main__":

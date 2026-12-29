@@ -3,10 +3,23 @@
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Optional fields where an empty value (`PAPERPILOT_X=` in .env or compose) means "not set".
+OPTIONAL_FIELDS = (
+    "qdrant_api_key",
+    "llm_api_base",
+    "llm_api_key",
+    "judge_api_key",
+    "llm_mock_response",
+    "serve_api_key",
+    "serve_bundle_url",
+    "serve_expected_embedder_digest",
+    "serve_expected_reranker_digest",
+)
 
 
 class Settings(BaseSettings):
@@ -72,6 +85,29 @@ class Settings(BaseSettings):
     # Where `reranker data --dump-negatives N` writes the blind (query, passage) audit items.
     reranker_audit_path: Path = Path("playground/reranker_audit.jsonl")
 
+    # Serving (Part 7)
+    qdrant_api_key: SecretStr | None = None  # for a hosted Qdrant; None for a local one
+    llm_api_base: str | None = None  # OpenAI-compatible base URL for the generator (LiteLLM)
+    llm_timeout_s: float = 60.0
+    llm_mock_response: str | None = None  # answer every question with this text (no LLM call)
+    serve_host: str = "127.0.0.1"
+    serve_port: int = 8000
+    serve_llm_retries: int = 1
+    serve_llm_rpm: int = 0  # requests per minute for the serving LLM client; 0: no limit
+    serve_max_concurrent_answers: int = 2
+    serve_max_k: int = 10
+    serve_answer_cache_size: int = 256
+    serve_api_key: SecretStr | None = None  # None: the API does not ask for a key
+    serve_cors_origins: list[str] = []
+    serve_log_dir: Path | None = Path("data/serving")
+    serve_log_queries: bool = True
+    serve_strict: bool = True
+    serve_expected_embedder_digest: str | None = None
+    serve_expected_reranker_digest: str | None = None
+    serve_bundle_dir: Path = Path("build/serving")
+    # Where `serve fetch` downloads the private bundle from: a path, file:// or https URL.
+    serve_bundle_url: str | None = None
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
@@ -118,6 +154,25 @@ class Settings(BaseSettings):
     # MLOps
     mlflow_tracking_uri: str = "sqlite:///mlflow.db"
     device: str = "auto"  # auto | cuda | mps | cpu
+
+    @field_validator(*OPTIONAL_FIELDS, mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value: Any) -> Any:
+        """An empty (or blank) string is None, so `PAPERPILOT_X=` behaves as unset."""
+        if isinstance(value, str | SecretStr):
+            text = value.get_secret_value() if isinstance(value, SecretStr) else value
+            if not text.strip():
+                return None
+        return value
+
+    @field_validator("serve_log_dir", mode="before")
+    @classmethod
+    def _empty_is_default(cls, value: Any, info: ValidationInfo) -> Any:
+        """An empty `PAPERPILOT_SERVE_LOG_DIR=` keeps the default log folder."""
+        if isinstance(value, str) and not value.strip():
+            assert info.field_name is not None
+            return cls.model_fields[info.field_name].default
+        return value
 
     @property
     def raw_dir(self) -> Path:

@@ -4,10 +4,15 @@
 retriever and LiteLLM client from the settings. Answers are cached by model, prompt version,
 query and context chunk ids: a rerun with the same context costs no LLM call. A reranker
 (Part 6) is not part of the key: it changes the context chunk ids, which are.
+
+`stream_from` (Part 7) is the streaming twin of `answer_from`: it yields the answer's tokens as
+the LLM writes them, then one `Final` event with the same `RagAnswer` `answer_from` would give.
 """
 
 import json
 import logging
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from paperpilot.config import Settings
@@ -34,6 +39,32 @@ TOKEN_OVERHEAD_PER_MESSAGE = 8  # role markers and separators in the chat templa
 
 class Searcher(Protocol):
     def search(self, query: str, k: int = ..., mode: SearchMode = ...) -> list[Hit]: ...
+
+
+class AnswerCache(Protocol):
+    """Where answers are cached by request key (`JsonlCache`, or an in-memory cache)."""
+
+    def get(self, key: str) -> str | None: ...
+
+    def put(self, key: str, model: str, text: str) -> None: ...
+
+
+class StreamingLLM(Protocol):
+    def stream(self, req: LLMRequest) -> Iterator[str]: ...
+
+
+@dataclass(frozen=True)
+class Token:
+    """A piece of the answer text, in order."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Final:
+    """The last event of a stream: the parsed answer with its citations."""
+
+    answer: RagAnswer
 
 
 class ContextTooLongError(ValueError):
@@ -63,7 +94,7 @@ class RagPipeline:
         searcher: Searcher,
         llm: LLMClient,
         model: str,
-        cache: JsonlCache | None = None,
+        cache: AnswerCache | None = None,
         k: int = 5,
         mode: SearchMode = "dense",
         max_tokens: int = 300,
@@ -91,7 +122,7 @@ class RagPipeline:
         """Answer from the given chunks (e.g. the gold chunks, as an oracle context)."""
         chunk_ids = [c.chunk_id for c in chunks]
         if not chunks:
-            return self._result(query, ABSTAIN, chunks)  # nothing to answer from: no LLM call
+            return self.result(query, ABSTAIN, chunks)  # nothing to answer from: no LLM call
         req = self.request(query, chunks)
         text = self.cached(req)
         if text is None:
@@ -102,7 +133,38 @@ class RagPipeline:
                 self.cache.put(req.key, req.model, text)
         else:
             log.info("RAG cache hit for %r (%d chunks)", query, len(chunk_ids))
-        return self._result(query, text, chunks)
+        return self.result(query, text, chunks)
+
+    def stream_from(
+        self, query: str, chunks: list[Chunk], llm: StreamingLLM
+    ) -> Iterator[Token | Final]:
+        """Like `answer_from`, but yields the answer as `Token`s, then one `Final`.
+
+        Same rules: no chunks abstains without an LLM call, an overflow raises
+        `ContextTooLongError` before any event, a cache hit is one `Token`, and an empty reply
+        raises `EmptyReplyError` (not cached). The `Final` answer is the stripped full text.
+        """
+        if not chunks:
+            yield Token(ABSTAIN)
+            yield Final(self.result(query, ABSTAIN, chunks))
+            return
+        req = self.request(query, chunks)
+        text = self.cached(req)
+        if text is not None:
+            log.info("RAG cache hit for %r (%d chunks)", query, len(chunks))
+            yield Token(text)
+        else:
+            parts: list[str] = []
+            for piece in llm.stream(req):
+                if piece:
+                    parts.append(piece)
+                    yield Token(piece)
+            text = "".join(parts).strip()
+            if not text:  # not cached: a rerun asks again
+                raise EmptyReplyError(f"the LLM returned an empty answer to {query!r}")
+            if self.cache is not None:
+                self.cache.put(req.key, req.model, text)
+        yield Final(self.result(query, text, chunks))
 
     def cached(self, req: LLMRequest) -> str | None:
         """The cached answer to `req`; None if there is none (an empty cached reply counts as
@@ -130,7 +192,8 @@ class RagPipeline:
             options=self.options,
         )
 
-    def _result(self, query: str, text: str, chunks: list[Chunk]) -> RagAnswer:
+    def result(self, query: str, text: str, chunks: list[Chunk]) -> RagAnswer:
+        """The `RagAnswer` for the LLM reply `text` over `chunks` (citations mapped to chunks)."""
         valid, invalid = parse_citations(text, len(chunks))
         citations = [
             Citation(
