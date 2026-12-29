@@ -185,6 +185,7 @@ def repeat(settings: Settings, transport: httpx.BaseTransport, **kw: Any) -> dic
         log_mlflow=False, transport=transport, **kw,
     )  # fmt: skip
     assert json.loads(out.read_text()) == stats
+    assert not bench.partial_path(out).exists()  # removed once the file is written
     return stats
 
 
@@ -236,6 +237,78 @@ def test_repeat_refuses_other_concurrency_and_existing_out(settings: Settings) -
     out.write_text("{}")
     with pytest.raises(FileExistsError):
         evidence.run_bench_repeat(settings, "http://api", "search", 2, [1], "p", repeat=3, out=out)
+
+
+B2B = Path("metrics/release/r2/bench-docker-cpu-release.json")
+
+
+def dying_measure(
+    monkeypatch: pytest.MonkeyPatch, module: Any, after: int, exc: BaseException
+) -> list[dict[str, Any]]:
+    """`module.measure` runs `after` times, then raises `exc`; returns the partial files seen
+    at the start of each call."""
+    real = module.measure
+    seen: list[dict[str, Any]] = []
+
+    def measure(*args: Any, **kw: Any) -> Any:
+        partial = bench.partial_path(B2B)
+        seen.append(json.loads(partial.read_text()) if partial.exists() else {})
+        if len(seen) > after:
+            raise exc
+        return real(*args, **kw)
+
+    monkeypatch.setattr(module, "measure", measure)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("exc", "reason"),
+    [(KeyboardInterrupt(), "KeyboardInterrupt"), (RuntimeError("died"), "RuntimeError: died")],
+)
+def test_repeat_that_dies_partway_leaves_an_aborted_partial(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, exc: BaseException, reason: str
+) -> None:
+    real = evidence.measure
+    seen = dying_measure(monkeypatch, evidence, 2, exc)
+    with pytest.raises(type(exc)):
+        repeat(settings, failing_once(release_models(settings), set()), repeat=3)
+    assert not B2B.exists()
+    # rewritten after each run: what the second and third runs found when they started
+    assert [len(p["back_to_back"]) for p in seen] == [0, 1, 2]
+    assert {p["status"] for p in seen} == {"running"}
+    partial = json.loads(bench.partial_path(B2B).read_text())
+    assert partial["status"] == "aborted" and partial["aborted"] == reason
+    assert len(partial["back_to_back"]) == 2 and partial["errored_runs"] == 0
+    assert partial["kind"] == "bench-repeat" and partial["out"] == str(B2B)
+    # the next run is refused until the partial is deleted on purpose
+    monkeypatch.setattr(evidence, "measure", real)
+    with pytest.raises(FileExistsError, match=r"did not finish.*disclose"):
+        repeat(settings, failing_once(release_models(settings), set()), repeat=3)
+    bench.partial_path(B2B).unlink()
+    assert len(repeat(settings, failing_once(release_models(settings), set()), repeat=1)[
+        "back_to_back"
+    ]) == 1  # fmt: skip
+
+
+def test_single_bench_that_dies_leaves_an_aborted_partial(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dying_measure(monkeypatch, bench, 0, RuntimeError("no service"))
+    with pytest.raises(RuntimeError):
+        bench.run_bench(settings, "http://api", "search", 2, [1], "docker-cpu-t", out=B2B)
+    partial = json.loads(bench.partial_path(B2B).read_text())
+    assert (partial["kind"], partial["status"]) == ("bench", "aborted")
+    assert not B2B.exists()
+    with pytest.raises(FileExistsError, match="did not finish"):
+        bench.run_bench(settings, "http://api", "search", 2, [1], "docker-cpu-t", out=B2B)
+
+
+def test_write_json_never_overwrites(tmp_path: Path) -> None:
+    out = tmp_path / "x.json"
+    bench.write_json(out, {"a": 1})
+    with pytest.raises(FileExistsError):
+        bench.write_json(out, {"a": 2})
+    assert json.loads(out.read_text()) == {"a": 1}
 
 
 def test_cli_repeat_needs_out() -> None:
@@ -296,6 +369,48 @@ def test_sweep_refuses_other_questions_and_missing_settings(
         evidence.assemble_sweep(settings, files)
 
 
+def rewrite(path: Path, fn: Callable[[dict[str, Any]], Any]) -> None:
+    data = json.loads(path.read_text())
+    fn(data)
+    path.write_text(json.dumps(data))
+
+
+def search_run(data: dict[str, Any]) -> dict[str, Any]:
+    run: dict[str, Any] = data["runs"]["search"]
+    return run
+
+
+def test_sweep_ignores_the_ollama_digest(settings: Settings, tmp_path: Path) -> None:
+    files = t0_benches(settings, tmp_path)
+    rewrite(files["8"], lambda d: search_run(d)["served"]["digests"].update(ollama="sha256:x"))
+    assert evidence.assemble_sweep(settings, files)["sweep"]["8"]["threads"] == 8
+
+
+@pytest.mark.parametrize(
+    ("change", "needle"),
+    [
+        (
+            lambda d: search_run(d)["served"]["digests"].update(reranker="0" * 64),
+            "setting 8 served other models",
+        ),
+        (lambda d: search_run(d)["served"].update(llm="other"), "setting 8 served other models"),
+        (lambda d: search_run(d).update(mode="hybrid"), "setting 8 searched in 'hybrid' mode"),
+        (
+            lambda d: search_run(d)["levels"]["1"].update(errors=2),
+            r"\(8\): 2 failed requests",
+        ),
+        (lambda d: d.update(profile="native-cpu-server"), r"is not a docker-\* \(container\) run"),
+        (lambda d: search_run(d).update(concurrency=[1, 4]), "one concurrency-1 level"),
+        (lambda d: search_run(d)["levels"].pop("1"), "one concurrency-1 level"),
+    ],
+)
+def test_sweep_refusals(settings: Settings, tmp_path: Path, change: Any, needle: str) -> None:
+    files = t0_benches(settings, tmp_path)
+    rewrite(files["8"], change)
+    with pytest.raises(ValueError, match=needle):
+        evidence.assemble_sweep(settings, files)
+
+
 def test_cli_assemble_sweep(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,7 +449,36 @@ def test_parity_out_is_read_by_d1(settings: Settings) -> None:
     assert d1.value == {"queries": 868, "match_rate": 0.977, "abs_recall_diff": 0.0}
     served = gate._served(R2, as_doc(out), Doc("p"))
     assert served[0][1]["digests"]["reranker"] == D
+    assert not bench.partial_path(out).exists()
     with pytest.raises(FileExistsError):
+        parity.run_parity(settings, "http://api", "docker-cpu-release", out=out)
+
+
+def test_parity_that_dies_leaves_an_aborted_partial(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [ref_row(q, ranking(q)) for q in QUERIES]
+    write_jsonl(settings.rerank_dir / "val" / "base" / "ft-minilm.jsonl", rows)
+
+    def interrupted(*args: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(parity, "search_all", interrupted)
+    out = Path("metrics/release/r2/parity-docker-cpu-release.json")
+    transport = httpx.MockTransport(FakeAPI(release_models(settings)))
+    with pytest.raises(KeyboardInterrupt):
+        parity.run_parity(
+            settings, "http://api", "docker-cpu-release", out=out, log_mlflow=False,
+            transport=transport,
+        )  # fmt: skip
+    partial = json.loads(bench.partial_path(out).read_text())
+    assert (partial["kind"], partial["status"], partial["aborted"]) == (
+        "parity",
+        "aborted",
+        "KeyboardInterrupt",
+    )
+    assert not out.exists()
+    with pytest.raises(FileExistsError, match="did not finish"):
         parity.run_parity(settings, "http://api", "docker-cpu-release", out=out)
 
 

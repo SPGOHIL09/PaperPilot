@@ -37,10 +37,10 @@ from paperpilot.serving.bench import (
     check_profile,
     log_to_mlflow,
     measure,
+    partial_marker,
     protocol_commit,
     refuse_existing,
     require_protocol_commit,
-    same_models,
     write_json,
 )
 
@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 # T0's questions: val QASPER 221-320 measured, 201-220 as warm-up (offset 200).
 T0_N, T0_WARMUP, T0_OFFSET = 100, 20, 200
 T0_PATH = "/v1/search"
+T0_PROFILE_PREFIX = "docker-"  # T0 is measured in the container
 
 
 def run_errors(run: Mapping[str, Any]) -> int:
@@ -77,8 +78,10 @@ def run_bench_repeat(
 ) -> dict[str, Any]:
     """Bench `repeat` times back to back (plus one run per errored run, at most `max_reruns`;
     after that the runs stop), write `{"back_to_back": [...]}` to `out` (never overwritten),
-    log one MLflow run and return the file's stats. Concurrency 1 only (D2): the gate counts
-    errors at concurrency 1, so another level could make a run errored here but not there."""
+    log one MLflow run and return the file's stats. `<out>.partial` holds the runs made so far
+    (rewritten after each run) and is left behind, marked aborted, if the runs die.
+    Concurrency 1 only (D2): the gate counts errors at concurrency 1, so another level could
+    make a run errored here but not there."""
     check_profile(profile)
     if repeat < 1 or max_reruns < 0:
         raise ValueError("repeat must be >= 1 and max_reruns >= 0")
@@ -88,34 +91,38 @@ def run_bench_repeat(
     commit = require_protocol_commit(settings)
     runs: list[dict[str, Any]] = []
     clean = errored = 0
-    while clean < repeat:
-        run, ready_s = measure(
-            settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
-            ready_timeout_s=ready_timeout_s if not runs else None, transport=transport,
-            clock=clock,
-        )  # fmt: skip
-        runs.append(bench_stats(profile, commit, run, ready_s, {}))
-        if run_errors(run) == 0:
-            clean += 1
-            continue
-        errored += 1
-        log.warning("run %d had %d errors (%d of %d reruns)", len(runs), run_errors(run),
-                    errored, max_reruns)  # fmt: skip
-        if errored > max_reruns:
-            log.warning("more than %d runs with errors: stopping", max_reruns)
-            break
-    stats = {
-        "profile": profile,
-        "protocol": RELEASE_PROTOCOL_DOC,
-        "protocol_commit": protocol_commit(settings, Path(RELEASE_PROTOCOL_DOC)),
-        "note": "every run in the order it was made, back to back against the same service, "
-        "errored runs included; a run with errors was followed by one more run",
-        "repeat": repeat,
-        "max_reruns": max_reruns,
-        "errored_runs": errored,
-        "back_to_back": runs,
-    }
-    written = write_json(out, stats)
+    with partial_marker(out, "bench-repeat", profile) as marker:
+        assert marker is not None  # `out` is always given here
+        marker.update(repeat=repeat, max_reruns=max_reruns, errored_runs=0, back_to_back=[])
+        while clean < repeat:
+            run, ready_s = measure(
+                settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup,
+                offset=offset, ready_timeout_s=ready_timeout_s if not runs else None,
+                transport=transport, clock=clock,
+            )  # fmt: skip
+            runs.append(bench_stats(profile, commit, run, ready_s, {}))
+            if run_errors(run) == 0:
+                clean += 1
+            else:
+                errored += 1
+                log.warning("run %d had %d errors (%d of %d reruns)", len(runs),
+                            run_errors(run), errored, max_reruns)  # fmt: skip
+            marker.update(errored_runs=errored, back_to_back=runs)  # after each run
+            if errored > max_reruns:
+                log.warning("more than %d runs with errors: stopping", max_reruns)
+                break
+        stats = {
+            "profile": profile,
+            "protocol": RELEASE_PROTOCOL_DOC,
+            "protocol_commit": protocol_commit(settings, Path(RELEASE_PROTOCOL_DOC)),
+            "note": "every run in the order it was made, back to back against the same "
+            "service, errored runs included; a run with errors was followed by one more run",
+            "repeat": repeat,
+            "max_reruns": max_reruns,
+            "errored_runs": errored,
+            "back_to_back": runs,
+        }
+        written = write_json(out, stats)
     if log_mlflow:
         first = runs[0]["runs"][endpoint]
         metrics: dict[str, Any] = {
@@ -140,12 +147,17 @@ def _sweep_entry(setting: str, path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
     if not isinstance(data, dict) or "back_to_back" in data:
         raise ValueError(f"{path} is not a single-run bench file (serve bench --out)")
+    profile = data.get("profile")
+    if not str(profile or "").startswith(T0_PROFILE_PREFIX):
+        raise ValueError(
+            f"{path}: profile {profile!r} is not a {T0_PROFILE_PREFIX}* (container) run"
+        )
     run = (data.get("runs") or {}).get("search")
     if not isinstance(run, dict) or run.get("path") != T0_PATH:
         raise ValueError(f"{path} has no {T0_PATH} run")
     one = (run.get("levels") or {}).get("1")
-    if not isinstance(one, dict):
-        raise ValueError(f"{path} has no concurrency-1 level")
+    if not isinstance(one, dict) or run.get("concurrency") != [1]:
+        raise ValueError(f"{path}: T0 needs one concurrency-1 level, got {run.get('concurrency')}")
     served = run.get("served") or {}
     threads = served.get("torch_threads")
     if setting != "default" and threads != int(setting):
@@ -159,7 +171,10 @@ def _sweep_entry(setting: str, path: Path) -> dict[str, Any]:
     if not served.get("reranker"):
         raise ValueError(f"{path}: no reranker served; T0 measures reranked search")
     if one.get("errors"):
-        log.warning("%s (%s): %d failed requests", path, setting, one["errors"])
+        raise ValueError(
+            f"{path} ({setting}): {one['errors']} failed requests; T0 needs error-free runs "
+            "(rerun that setting into a new file)"
+        )
     return {
         "threads": threads,
         "latency_ms": one["latency_ms"],
@@ -173,16 +188,29 @@ def _sweep_entry(setting: str, path: Path) -> dict[str, Any]:
         "measured_at": run.get("measured_at"),
         "load_average": run.get("load_average"),
         "load_average_end": run.get("load_average_end"),
-        "profile": data.get("profile"),
+        "profile": profile,
         "served": served,
         "source": str(path),
         "source_sha256": file_sha256(path),
     }
 
 
+def same_search_models(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """`bench.same_models` without the Ollama digest: /v1/search never calls the LLM, and a
+    container start may see another Ollama pull. The LLM name is still compared."""
+    keys = ("device", "retriever", "qdrant", "reranker", "llm")
+    if any(a.get(k) != b.get(k) for k in keys):
+        return False
+    digests_a, digests_b = dict(a.get("digests") or {}), dict(b.get("digests") or {})
+    digests_a.pop("ollama", None)
+    digests_b.pop("ollama", None)
+    return digests_a == digests_b
+
+
 def assemble_sweep(settings: Settings, inputs: Mapping[str, Path]) -> dict[str, Any]:
     """The T0 file from one bench file per setting (`default`, `2`, `4`, `8`, all needed):
-    same models, same queries (val QASPER 221-320, warm-up 201-220), reranked search."""
+    `docker-*` profiles, concurrency 1 only, no failed request, same models (the Ollama digest
+    aside), same queries (val QASPER 221-320, warm-up 201-220), reranked search."""
     if set(inputs) != set(T0_SETTINGS):
         raise ValueError(
             f"one bench file per setting {', '.join(T0_SETTINGS)} is needed, got {sorted(inputs)}"
@@ -190,7 +218,7 @@ def assemble_sweep(settings: Settings, inputs: Mapping[str, Path]) -> dict[str, 
     sweep = {s: _sweep_entry(s, inputs[s]) for s in T0_SETTINGS}
     first = sweep[T0_SETTINGS[0]]
     for setting, entry in sweep.items():
-        if not same_models(entry["served"], first["served"]):
+        if not same_search_models(entry["served"], first["served"]):
             raise ValueError(f"setting {setting} served other models than {T0_SETTINGS[0]}")
         if entry["mode"] != first["mode"]:
             raise ValueError(f"setting {setting} searched in {entry['mode']!r} mode")

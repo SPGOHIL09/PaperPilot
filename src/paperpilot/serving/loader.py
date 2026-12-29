@@ -4,10 +4,13 @@
 
 0. **release and threads** (Part 8): the release file (`release_path`) decides the retriever and
    reranker with `release.runtime.effective_models` (explicit env > the release's production
-   entry > the Settings defaults). A missing file is ignored (Part 7 behaviour); an invalid one
-   always raises `StartupError`, strict or not. When the served name is the release's and no
-   expected digest is set, the release's sha256 digest becomes the expected digest (a stock hub
-   retriever has none). `serve_torch_threads` caps torch's threads before any model loads.
+   entry > the Settings defaults). A missing file at the default path is ignored (Part 7
+   behaviour); an explicitly set one that is missing, or an invalid one, always raises
+   `StartupError`, strict or not. A bundle's release.json that differs from the image's
+   configs/release.json raises with `serve_strict` (else a warning). When the served name is
+   the release's and no expected digest is set, the release's sha256 digest becomes the
+   expected digest (a stock hub retriever has none). `serve_torch_threads` caps torch's
+   threads before any model loads.
    `is_default` (label "default") means the released model; "candidate" an env override.
 1. **retriever**: embedded Qdrant (a folder) uses `indexing.pipeline.load_retriever`, the same
    object the CLI uses. A Qdrant server URL keeps the URL and the collection `papers` (base) or
@@ -183,10 +186,42 @@ class _Release:
     expected_reranker: str | None
 
 
+def _production_of(path: Path) -> str:
+    try:
+        return repr(load_release_file(path).production)
+    except ReleaseError:
+        return "none (invalid)"
+
+
+def _check_image_release(settings: Settings, bundle_release: Path, bundle_sha: str) -> None:
+    """Serving from a bundle with the default `release_file` (the image's configs/release.json)
+    also present: the two must be the same file. A difference (another `production` or other
+    bytes) raises StartupError with `serve_strict`, else is logged; the bundle's is served."""
+    image = settings.release_file
+    if image is None or not image.is_file():
+        return
+    try:
+        if file_sha256(image) == bundle_sha:
+            return
+    except OSError as exc:
+        raise StartupError(_redact(f"release: {exc}", settings)) from exc
+    message = _redact(
+        f"release: the bundle's {bundle_release} (production {_production_of(bundle_release)}) "
+        f"differs from {image} (production {_production_of(image)}): serving the bundle's; "
+        "rebuild the bundle from this release or set PAPERPILOT_RELEASE_FILE explicitly",
+        settings,
+    )
+    if settings.serve_strict:
+        raise StartupError(message)
+    log.warning("%s", message)
+
+
 def resolve_release(settings: Settings) -> _Release:
     """Effective models, released models and expected digests for `settings`.
 
-    StartupError (strict or not) for an unreadable or invalid release file."""
+    StartupError (strict or not) for an unreadable or invalid release file, or an explicitly
+    set `release_file` that does not exist (only the default path may be missing). Serving
+    from a bundle, see `_check_image_release`."""
     path = release_path(settings)
     rf = None
     sha = ""
@@ -196,6 +231,12 @@ def resolve_release(settings: Settings) -> _Release:
             sha = file_sha256(path)
         except (ReleaseError, OSError) as exc:
             raise StartupError(_redact(f"release: {exc}", settings)) from exc
+        if path != settings.release_file:  # the bundle's release.json (see `release_path`)
+            _check_image_release(settings, path, sha)
+    elif path is not None and "release_file" in settings.model_fields_set:
+        raise StartupError(
+            _redact(f"release: PAPERPILOT_RELEASE_FILE is set but {path} does not exist", settings)
+        )
     elif path is not None:
         log.warning("no release file at %s: serving the Settings models", path)
     models = effective_models(settings.model_fields_set, settings.retriever, settings.reranker, rf)

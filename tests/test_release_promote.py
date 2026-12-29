@@ -26,9 +26,11 @@ from paperpilot.training import pipeline as training_pipeline
 from test_release_gate import (
     BASELINE,
     FIX,
+    HEAD,
     LAYOUT,
     LOCK,
     P2,
+    PROMOTED_AT,
     PROTO,
     D,
     FakeGit,
@@ -179,36 +181,113 @@ def test_promote_is_append_only(repo: Path) -> None:
     assert list(after.releases) == ["r1", "r2"]
 
 
-def test_promote_restores_the_manifest_if_the_release_does_not_regate(
+def written_files(root: Path) -> dict[str, bytes]:
+    """Every file under configs/ and metrics/ (temp files included)."""
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for top in ("configs", "metrics")
+        for p in sorted((root / top).rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_promote_writes_nothing_if_the_release_does_not_regate(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    real = gate.evaluate
-    calls: list[int] = []
-    before = (repo / ev.RELEASE_FILE).read_bytes()
+    real = gate.evaluate_manifest
+    before = written_files(repo)
 
-    def flaky(*args: Any, **kw: Any) -> gate.GateResult:
-        calls.append(1)
-        result = real(*args, **kw)
-        if len(calls) == 1:
+    def failing(rf: Any, *args: Any, **kw: Any) -> gate.GateResult:
+        result = real(rf, *args, **kw)
+        if "r2" not in rf.releases:  # the proposal (via `evaluate`) still passes
             return result
         return gate.GateResult("r2", PROTO, {}, result.checks, "fail", {}, "r2")
 
-    monkeypatch.setattr(pm.gate_mod, "evaluate", flaky)
+    monkeypatch.setattr(pm.gate_mod, "evaluate_manifest", failing)
     with pytest.raises(pm.PromoteError, match="re-gates to fail"):
         do_promote(repo)
-    assert (repo / ev.RELEASE_FILE).read_bytes() == before
+    assert written_files(repo) == before
 
-    def broken(*args: Any, **kw: Any) -> gate.GateResult:
-        calls.append(1)
-        if len(calls) % 2 == 1:
-            return real(*args, **kw)
+    def broken(rf: Any, *args: Any, **kw: Any) -> gate.GateResult:
+        if "r2" not in rf.releases:
+            return real(rf, *args, **kw)
         raise ev.GitError("boom")
 
-    calls.clear()
-    monkeypatch.setattr(pm.gate_mod, "evaluate", broken)
+    monkeypatch.setattr(pm.gate_mod, "evaluate_manifest", broken)
     with pytest.raises(ev.GitError, match="boom"):
         do_promote(repo)
-    assert (repo / ev.RELEASE_FILE).read_bytes() == before
+    assert written_files(repo) == before
+
+
+def test_promote_regate_in_memory_equals_the_gate_on_disk(repo: Path) -> None:
+    out = do_promote(repo)
+    assert out.result.to_json() == gate_json(repo, "r2")
+
+
+@pytest.mark.parametrize("refs", [{"HEAD": HEAD}, {"origin/main": HEAD, "HEAD": HEAD}])
+def test_promote_without_a_base_is_refused_before_writing(repo: Path, refs: dict[str, str]) -> None:
+    before = written_files(repo)
+    with pytest.raises(pm.PromoteError, match=r"E5 has no base .*pass --base-ref"):
+        do_promote(repo, FakeGit(repo, refs=refs))
+    assert written_files(repo) == before
+
+
+def test_promote_needs_the_t0_sweep(repo: Path) -> None:
+    (repo / P2.threads).unlink()
+    before = written_files(repo)
+    with pytest.raises(pm.PromoteError, match=r"diag-threads\.json .*T0.* is missing"):
+        do_promote(repo)
+    assert written_files(repo) == before
+
+
+def test_interrupted_writes_never_move_production_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    real = os.replace
+    before = written_files(repo)
+    manifest_bytes = (repo / ev.RELEASE_FILE).read_bytes()
+
+    def no_replace(src: Any, dst: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", no_replace)
+    with pytest.raises(OSError, match="disk full"):
+        do_promote(repo)
+    assert written_files(repo) == before  # no temp file left, nothing replaced
+
+    def manifest_fails(src: Any, dst: Any) -> None:
+        if Path(dst).name == "release.json":
+            raise OSError("interrupted")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", manifest_fails)
+    with pytest.raises(OSError, match="interrupted"):
+        do_promote(repo)
+    # the gate files went first; the manifest (last) is untouched and no temp file is left
+    assert (repo / ev.RELEASE_FILE).read_bytes() == manifest_bytes
+    assert (repo / gate.GATE_FILE).is_file()
+    assert not list((repo / "configs").glob(".*.tmp"))
+    monkeypatch.setattr(os, "replace", real)
+    assert do_promote(repo).changed  # a rerun completes it
+
+
+def test_write_outputs_only_one_of_them(repo: Path) -> None:
+    result = gate.evaluate(repo / ev.RELEASE_FILE, None, repo, FakeGit(repo))  # production r1
+    assert gate.write_outputs(repo, result, only=gate.GATE_FILE) == [gate.GATE_FILE]
+    assert not (repo / "metrics/release/r1/gate.json").exists()
+
+
+def test_atomic_write_keeps_the_mode(tmp_path: Path) -> None:
+    from paperpilot.release.schema import atomic_write_text
+
+    path = tmp_path / "x.json"
+    atomic_write_text(path, "a")
+    assert path.stat().st_mode & 0o777 == 0o644
+    path.chmod(0o600)
+    atomic_write_text(path, "b")
+    assert path.read_text() == "b" and path.stat().st_mode & 0o777 == 0o600
 
 
 def test_utc_now_format() -> None:
@@ -223,7 +302,7 @@ def test_rollback_moves_production_and_regenerates_the_gate_file(repo: Path) -> 
     do_promote(repo)
     r2_gate = (repo / "metrics/release/r2/gate.json").read_bytes()
     out = do_rollback(repo)
-    assert out.changed and out.written == (gate.GATE_FILE,)
+    assert out.changed and out.written == ("metrics/release/r1/gate.json", gate.GATE_FILE)
     rf = load_release_file(repo / ev.RELEASE_FILE)
     assert rf.production == "r1" and list(rf.releases) == ["r1", "r2"]
     assert [e.model_dump(by_alias=True) for e in rf.events][-1] == {
@@ -234,12 +313,36 @@ def test_rollback_moves_production_and_regenerates_the_gate_file(repo: Path) -> 
         "reason": "roll back",
     }
     assert (repo / gate.GATE_FILE).read_text() == gate_json(repo, "r1")
+    assert (repo / "metrics/release/r1/gate.json").read_text() == gate_json(repo, "r1")
     assert (repo / "metrics/release/r2/gate.json").read_bytes() == r2_gate  # untouched
-    # forward again: a recorded pass is not re-gated, but its gate file is rewritten
+    # forward again to a recorded pass that no longer recomputes to pass: refused, no writes
     edit(repo, P2.bench, lambda d: d.update(back_to_back=[]))
-    again = do_rollback(repo, "r2")
-    assert again.result.verdict == "fail"
-    assert load_release_file(repo / ev.RELEASE_FILE).production == "r2"
+    before = written_files(repo)
+    with pytest.raises(pm.PromoteError, match=r"r2 recomputes to fail .*nothing written"):
+        do_rollback(repo, "r2")
+    assert written_files(repo) == before
+    assert load_release_file(repo / ev.RELEASE_FILE).production == "r1"
+
+
+def test_rollback_forward_to_a_recorded_pass(repo: Path) -> None:
+    do_promote(repo)
+    do_rollback(repo)
+    out = do_rollback(repo, "r2", now="2026-12-31T00:00:00Z")
+    assert out.result.verdict == "pass"
+    assert out.written == ("metrics/release/r2/gate.json", gate.GATE_FILE)
+    assert (repo / gate.GATE_FILE).read_text() == gate_json(repo, "r2")
+    rf = load_release_file(repo / ev.RELEASE_FILE)
+    assert rf.production == "r2" and [e.action for e in rf.events][-1] == "rollback"
+
+
+def test_rollback_without_a_base_is_refused(repo: Path) -> None:
+    do_promote(repo)
+    before = written_files(repo)
+    with pytest.raises(pm.PromoteError, match="pass --base-ref"):
+        pm.rollback(
+            repo / ev.RELEASE_FILE, "r1", "x", repo, FakeGit(repo, refs={"HEAD": HEAD}), now=LATER
+        )
+    assert written_files(repo) == before
 
 
 def test_rollback_guards(repo: Path) -> None:
@@ -296,23 +399,27 @@ def fake(**aliases: int) -> FakeRegistry:
     )
 
 
-def sync(root: Path, client: FakeRegistry) -> reg.SyncReport:
-    rf = load_release_file(root / ev.RELEASE_FILE)
-    return reg.sync_registry(rf, root, client, "c0ffee")
+def sync(root: Path, client: FakeRegistry, git_: FakeGit | None = None) -> reg.SyncReport:
+    return reg.sync_registry(root / ev.RELEASE_FILE, root, client, git_ or FakeGit(root))
 
 
 def test_sync_sets_the_alias_tags_the_version_and_logs_a_run(repo: Path) -> None:
     do_promote(repo)
     client = fake(reranker=2, retriever=3)
     report = sync(repo, client)
-    assert client.aliases == {(RERANKER, "production"): 1}  # old reranker and embedder removed
-    assert client.calls == [f"delete {EMBEDDER}", f"delete {RERANKER}", f"set {RERANKER} 1"]
+    assert client.aliases == {(RERANKER, "production"): 1}  # moved; embedder alias removed
+    assert client.calls == [f"delete {EMBEDDER}", f"set {RERANKER} 1"]  # set_alias moves it
     assert client.versions[(RERANKER, 1)] == {
         "model_digest": D,
         "release_id": "r2",
         "released_at": NOW,
     }
-    assert report.release == "r2" and report.run_id == "run1" and len(report.actions) == 4
+    assert report.release == "r2" and report.run_id == "run1"
+    assert report.actions == (
+        f"removed {EMBEDDER}@production (was version 3)",
+        f"set {RERANKER}@production -> version 1 (was version 2)",
+        f"tagged {RERANKER} version 1 release_id=r2",
+    )
     (run,) = client.runs
     assert run.run_name == "sync-r2"
     assert run.params == {
@@ -326,7 +433,7 @@ def test_sync_sets_the_alias_tags_the_version_and_logs_a_run(repo: Path) -> None
         "release_id": "r2",
         "verdict": "pass",
         "protocol_commit": PROTO,
-        "git_commit": "c0ffee",
+        "git_commit": HEAD,
         "released_at": NOW,
     }
     assert run.metrics["rule.R1.diff"] == 0.05 and run.metrics["rule.D2.median_p95_ms"] > 0
@@ -370,6 +477,37 @@ def test_sync_baseline_removes_the_alias(repo: Path) -> None:
     )
 
 
+def test_sync_sets_a_missing_alias(repo: Path) -> None:
+    do_promote(repo)
+    client = fake()
+    report = sync(repo, client)
+    assert client.calls == [f"set {RERANKER} 1"]
+    assert report.actions[0] == f"set {RERANKER}@production -> version 1"
+
+
+def test_sync_refuses_an_uncommitted_manifest(repo: Path) -> None:
+    do_promote(repo)
+    client = fake(reranker=2)
+    with pytest.raises(reg.RegistryError, match="uncommitted changes"):
+        sync(repo, client, FakeGit(repo, changed=[ev.RELEASE_FILE]))
+    assert client.calls == [] and not client.runs
+
+
+def test_sync_refuses_a_gate_file_that_is_not_the_recomputation(repo: Path) -> None:
+    do_promote(repo)
+    client = fake(reranker=2)
+    edit(repo, gate.GATE_FILE, lambda d: d.update(failed=["edited"]))
+    with pytest.raises(reg.RegistryError, match="differs from the gate recomputed for r2"):
+        sync(repo, client)
+    gate.write_outputs(repo, gate.evaluate(repo / ev.RELEASE_FILE, None, repo, FakeGit(repo)))
+    no_base = FakeGit(repo, refs={"origin/main": HEAD, "HEAD": HEAD})
+    with pytest.raises(reg.RegistryError, match="E5 has no base: pass --base-ref"):
+        sync(repo, client, no_base)
+    assert client.calls == [] and not client.runs
+    report = reg.sync_registry(repo / ev.RELEASE_FILE, repo, client, FakeGit(repo), "origin/main")
+    assert report.release == "r2"
+
+
 def test_sync_refuses_a_stale_or_failing_gate_file(repo: Path) -> None:
     with pytest.raises(reg.RegistryError, match="not found"):
         sync(repo, fake())
@@ -384,8 +522,12 @@ def test_sync_refuses_a_stale_or_failing_gate_file(repo: Path) -> None:
 def test_released_at_falls_back_to_created_at(repo: Path) -> None:
     rf = load_release_file(repo / ev.RELEASE_FILE)
     assert reg.released_at(rf) == "unknown"
-    write_manifest(repo, manifest(r2=passed_release(repo)))
+    data = manifest()
+    data["releases"]["r1"]["created_at"] = NOW  # production r1, no event moved to it
+    write_manifest(repo, data)
     assert reg.released_at(load_release_file(repo / ev.RELEASE_FILE)) == NOW
+    write_manifest(repo, manifest(r2=passed_release(repo)))
+    assert reg.released_at(load_release_file(repo / ev.RELEASE_FILE)) == PROMOTED_AT
 
 
 def test_rule_metrics() -> None:
@@ -430,6 +572,19 @@ def test_mlflow_registry_adapter(tmp_path: Path) -> None:
     assert adapter.version_tags(RERANKER, 1) == {"model_digest": D, "release_id": "r2"}
     adapter.delete_alias(RERANKER, "production")
     assert adapter.alias_version(RERANKER, "production") is None
+    # only RESOURCE_DOES_NOT_EXIST means "none": any other MLflow error is raised
+    from mlflow.exceptions import MlflowException
+
+    def denied(*args: Any) -> Any:
+        raise MlflowException("denied", error_code="PERMISSION_DENIED")
+
+    adapter._client.get_registered_model = denied
+    adapter._client.get_model_version = denied
+    with pytest.raises(MlflowException, match="denied"):
+        adapter.alias_version(RERANKER, "production")
+    with pytest.raises(MlflowException, match="denied"):
+        adapter.version_tags(RERANKER, 1)
+    adapter._client = client
     artifact = tmp_path / "gate.json"
     artifact.write_text("{}")
     for metrics in ({"rule.M2": 0.26}, {}):
@@ -473,8 +628,9 @@ def test_cli_promote_and_rollback(cli_repo: Path) -> None:
     same = invoke("rollback", "--to", "r1", "--reason", "x")
     assert same.exit_code == 1 and "already production" in same.output
     edit(cli_repo, P2.bench, lambda d: d.update(back_to_back=[]))
-    warned = invoke("rollback", "--to", "r2", "--reason", "forward")
-    assert warned.exit_code == 0 and "Warning: r2 now recomputes to fail" in warned.output
+    refused = invoke("rollback", "--to", "r2", "--reason", "forward")
+    assert refused.exit_code == 1 and "r2 recomputes to fail" in refused.output
+    assert load_release_file(cli_repo / ev.RELEASE_FILE).production == "r1"
 
 
 def test_cli_promote_fail_prints_the_failed_checks(cli_repo: Path) -> None:

@@ -161,7 +161,8 @@ def rollback(
     reason: Reason,
     base_ref: BaseRef = None,
 ) -> None:
-    """Move production to an existing release (not re-gated) and rewrite its release_gate.json."""
+    """Move production to an existing release, only if it still recomputes to baseline / pass;
+    write its gate files and release_gate.json. Exit 1 otherwise (nothing written)."""
     try:
         root, git, release_file = _repo()
         out = promote_mod.rollback(release_file, to, reason, root, git, base_ref)
@@ -170,24 +171,19 @@ def rollback(
         raise typer.Exit(1) from None
     for rel in out.written:
         typer.echo(f"wrote {rel}")
-    if out.result.verdict not in ("baseline", "pass"):
-        typer.echo(
-            f"Warning: {to} now recomputes to {out.result.verdict} ({out.result.failed}); "
-            "`release gate --all` will fail until this is fixed",
-            err=True,
-        )
     typer.echo(f"rolled back: production is now {to}")
 
 
 @release_app.command("sync-registry")
-def sync_registry_cmd() -> None:
-    """Mirror the production release onto the MLflow registry (alias `production`) and log a
-    run in experiment `release`."""
+def sync_registry_cmd(base_ref: BaseRef = None) -> None:
+    """Mirror the committed production release onto the MLflow registry (alias `production`)
+    and log a run in experiment `release`; refused unless release_gate.json is the gate
+    recomputed now."""
     try:
         root, git, release_file = _repo()
-        rf = load_release_file(release_file)
-        report = sync_registry(rf, root, MlflowRegistry(get_settings()), git.resolve("HEAD"))
-    except (ReleaseError, RegistryError, GitError) as e:
+        client = MlflowRegistry(get_settings())
+        report = sync_registry(release_file, root, client, git, base_ref)
+    except (ReleaseError, RegistryError, GitError, gate_mod.GateError) as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from None
     for action in report.actions:
@@ -199,8 +195,9 @@ def sync_registry_cmd() -> None:
 def show() -> None:
     """Print the production release."""
     try:
-        rf = load_release_file(_release_file())
-    except ReleaseError as e:
+        _, _, release_file = _repo()
+        rf = load_release_file(release_file)
+    except (ReleaseError, GitError) as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from None
     rel = production_release(rf)

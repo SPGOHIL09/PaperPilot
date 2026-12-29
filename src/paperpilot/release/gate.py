@@ -21,7 +21,13 @@ from typing import Any, Literal
 from paperpilot.release import evidence as ev
 from paperpilot.release import rules
 from paperpilot.release.rules import Chain, Check, Component, Doc, Target
-from paperpilot.release.schema import Release, ReleaseError, ReleaseFile, load_release_file
+from paperpilot.release.schema import (
+    Release,
+    ReleaseError,
+    ReleaseFile,
+    atomic_write_text,
+    load_release_file,
+)
 
 SCHEMA = "gate-v1"
 KNOWN_BEFORE_PROTOCOL = ("M1", "M2")
@@ -310,9 +316,22 @@ def evaluate(
     rf = _load(release_file, release_id or "?")
     if isinstance(rf, GateResult):
         return rf
+    return evaluate_manifest(rf, release_id, repo_root, git, base_release, base_ref)
+
+
+def evaluate_manifest(
+    rf: ReleaseFile,
+    release_id: str | None,
+    repo_root: Path,
+    git: ev.GitRunner,
+    base_release: Path | None = None,
+    base_ref: str | None = None,
+) -> GateResult:
+    """`evaluate` on a manifest that is valid and not (yet) on disk: what `evaluate` returns
+    once `rf` is written to configs/release.json (promote / rollback gate before writing)."""
     rid = release_id or rf.production
     if rid not in rf.releases and rid not in rules.PROPOSALS:
-        raise GateError(f"{rid!r} is neither a release of {release_file} nor a proposal")
+        raise GateError(f"{rid!r} is neither a release of {ev.RELEASE_FILE} nor a proposal")
     protocol = ev.protocol_commit(git)
     e5 = ev.check_e5(rf, *_base(git, base_release, base_ref))
     return _gate_one(rf, rid, repo_root, git, protocol, e5)
@@ -338,15 +357,13 @@ def evaluate_all(
 
 
 def write_outputs(repo_root: Path, result: GateResult, only: str | None = None) -> list[str]:
-    """Write `result.to_json()` to its outputs (or only to `only`, one of them); return the
-    repo-relative paths written."""
+    """Write `result.to_json()` to its outputs (or only to `only`, one of them), each file
+    atomically; return the repo-relative paths written."""
     written = []
     for rel in result.outputs():
         if only is not None and rel != only:
             continue
-        path = repo_root / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(result.to_json(), encoding="utf-8")
+        atomic_write_text(repo_root / rel, result.to_json())
         written.append(rel)
     return written
 

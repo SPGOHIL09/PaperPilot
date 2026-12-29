@@ -12,6 +12,12 @@ The manifest is the authority; MLflow is a view of it, rebuilt here, never read 
   metrics: the numeric rule values of metrics/release_gate.json; tags: verdict, protocol
   commit, git commit; artifacts: the gate file and the manifest).
 
+Refused before anything is changed: configs/release.json with uncommitted changes, a
+metrics/release_gate.json that is not byte-equal to the gate recomputed now for production
+(`gate.evaluate`; E5 needs a base, `--base-ref`), and the registry checks above. The alias is
+moved with `set_alias` (no delete first) and deleted only where no version should carry it.
+Only MLflow's RESOURCE_DOES_NOT_EXIST means "no alias" / "no version"; other errors are raised.
+
 Everything is checked before anything is changed. MLflow is behind `RegistryClient`, so tests
 use a fake; `MlflowRegistry` imports mlflow lazily (never at CLI import time).
 """
@@ -23,15 +29,17 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from paperpilot.config import Settings
-from paperpilot.release.evidence import RELEASE_FILE
+from paperpilot.release import gate as gate_mod
+from paperpilot.release.evidence import RELEASE_FILE, GitRunner
 from paperpilot.release.gate import GATE_FILE
-from paperpilot.release.schema import BASELINE_RETRIEVER, ReleaseFile
+from paperpilot.release.schema import BASELINE_RETRIEVER, ReleaseFile, load_release_file
 
 ALIAS = "production"
 EXPERIMENT = "release"
 # role -> registered model (Part 5 training/pipeline.py, Part 6 reranking/pipeline.py)
 REGISTERED_MODELS = {"retriever": "paperpilot-embedder", "reranker": "paperpilot-reranker"}
 DIGEST_TAG = "model_digest"  # the tag Parts 5 and 6 set on a registered version
+NOT_FOUND = "RESOURCE_DOES_NOT_EXIST"  # MlflowException.error_code of a missing alias / version
 
 
 class RegistryError(RuntimeError):
@@ -158,14 +166,25 @@ def _run(
     )
 
 
-def sync_registry(
-    rf: ReleaseFile, repo_root: Path, client: RegistryClient, commit: str | None
-) -> SyncReport:
-    """Mirror `rf.production` onto the registry (see the module docstring)."""
+def _check_gate_file(
+    release_file: Path,
+    rf: ReleaseFile,
+    repo_root: Path,
+    git: GitRunner,
+    base_ref: str | None,
+) -> dict[str, Any]:
+    """The committed manifest's production gate file, refused unless it is exactly the gate
+    recomputed now (so MLflow never mirrors a stale or hand-edited verdict)."""
+    if git.changed_since("HEAD", [RELEASE_FILE]):
+        raise RegistryError(
+            f"{RELEASE_FILE} has uncommitted changes: commit it first (MLflow mirrors a "
+            "committed release)"
+        )
     gate_path = repo_root / GATE_FILE
     if not gate_path.is_file():
         raise RegistryError(f"{GATE_FILE} not found: run `paperpilot release gate --write`")
-    gate = json.loads(gate_path.read_text(encoding="utf-8"))
+    text = gate_path.read_text(encoding="utf-8")
+    gate = json.loads(text)
     if gate.get("release") != rf.production:
         raise RegistryError(
             f"{GATE_FILE} is the gate of {gate.get('release')!r}, production is "
@@ -173,22 +192,47 @@ def sync_registry(
         )
     if gate.get("verdict") not in ("baseline", "pass"):
         raise RegistryError(f"the gate of {rf.production} is {gate.get('verdict')!r}: refused")
+    result = gate_mod.evaluate(release_file, rf.production, repo_root, git, base_ref=base_ref)
+    if result.to_json() != text:
+        e5 = next((c for c in result.checks if c.id == "E5"), None)
+        hint = (
+            "; E5 has no base: pass --base-ref" if e5 is not None and e5.status == "missing" else ""
+        )
+        raise RegistryError(
+            f"{GATE_FILE} differs from the gate recomputed for {rf.production} "
+            f"({result.verdict}){hint}: refused"
+        )
+    return dict(gate)
+
+
+def sync_registry(
+    release_file: Path,
+    repo_root: Path,
+    client: RegistryClient,
+    git: GitRunner,
+    base_ref: str | None = None,
+) -> SyncReport:
+    """Mirror the production release of `release_file` onto the registry (see the module
+    docstring). `base_ref` is the base for E5 when the gate is recomputed."""
+    rf = load_release_file(release_file)
+    gate = _check_gate_file(release_file, rf, repo_root, git, base_ref)
     plan = _plan(rf, client)  # every check before any change
     for model in _models(rf):
         current = client.alias_version(model, ALIAS)
         want = plan.desired.get(model)
-        if current is not None and current != want:
+        if want is not None and current != want:
+            client.set_alias(model, ALIAS, want)  # moves the alias: no delete first
+            was = f" (was version {current})" if current is not None else ""
+            plan.actions.append(f"set {model}@{ALIAS} -> version {want}{was}")
+        elif want is None and current is not None:
             client.delete_alias(model, ALIAS)
             plan.actions.append(f"removed {model}@{ALIAS} (was version {current})")
-        if want is not None and current != want:
-            client.set_alias(model, ALIAS, want)
-            plan.actions.append(f"set {model}@{ALIAS} -> version {want}")
     at = released_at(rf)
     for model, version in sorted(plan.desired.items()):
         client.set_version_tag(model, version, "release_id", rf.production)
         client.set_version_tag(model, version, "released_at", at)
         plan.actions.append(f"tagged {model} version {version} release_id={rf.production}")
-    run_id = client.log_run(_run(rf, gate, repo_root, commit))
+    run_id = client.log_run(_run(rf, gate, repo_root, git.resolve("HEAD")))
     return SyncReport(rf.production, tuple(plan.actions), run_id)
 
 
@@ -200,20 +244,31 @@ class MlflowRegistry:
         from mlflow.exceptions import MlflowException
 
         self.settings = settings
-        self._missing = MlflowException
+        self._error = MlflowException
         self._client = mlflow.MlflowClient(tracking_uri=settings.mlflow_tracking_uri)
 
+    def _not_found(self, exc: Exception) -> bool:
+        return getattr(exc, "error_code", None) == NOT_FOUND
+
     def alias_version(self, model: str, alias: str) -> int | None:
+        # The model's alias map, not `get_model_version_by_alias`: MLflow reports a missing
+        # alias there as INVALID_PARAMETER_VALUE, which cannot be told from a real error.
         try:
-            return int(self._client.get_model_version_by_alias(model, alias).version)
-        except self._missing:
-            return None
+            registered = self._client.get_registered_model(model)
+        except self._error as exc:  # only "does not exist" means no alias; the rest is raised
+            if self._not_found(exc):
+                return None
+            raise
+        version = (registered.aliases or {}).get(alias)
+        return None if version is None else int(version)
 
     def version_tags(self, model: str, version: int) -> dict[str, str] | None:
         try:
             mv = self._client.get_model_version(model, str(version))
-        except self._missing:
-            return None
+        except self._error as exc:
+            if self._not_found(exc):
+                return None
+            raise
         return dict(mv.tags or {})
 
     def set_alias(self, model: str, alias: str, version: int) -> None:

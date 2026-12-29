@@ -2,7 +2,8 @@
 
 Protocol: docs/parts/08-promotion-ci.md. The manifest is the source of truth for what runs in
 production: append-only releases, a `production` pointer to one of them, and a list of events
-(promotions and rollbacks). MLflow is a view of it, never the other way round.
+(promotions and rollbacks). MLflow is a view of it, never the other way round. `production` must
+be where the events lead, starting from the lowest-numbered release (`ReleaseFile._history`).
 
 The dump is deterministic (field order of the models, insertion order of `releases`, 2-space
 indent, trailing newline), so load -> dump is byte-stable and the file diffs cleanly in git.
@@ -10,7 +11,9 @@ indent, trailing newline), so load -> dump is byte-stable and the file diffs cle
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -107,7 +110,30 @@ class ReleaseFile(_Frozen):
         for i, event in enumerate(self.events):
             if event.to not in self.releases:
                 raise ValueError(f"event {i}: target {event.to!r} is not a release")
+        self._history()
         return self
+
+    def first_release(self) -> str:
+        """The lowest-numbered release (r1 in practice): the first production, before any event.
+        By number, not by position, so a reordered file is still judged (E5 reports order)."""
+        return min(self.releases, key=lambda rid: int(rid[1:]))
+
+    def _history(self) -> None:
+        """`production` follows from the events: the first event starts at the first release,
+        each event starts where the previous one ended, and production is where the last one
+        ended (the first release when there are none)."""
+        current = self.first_release()
+        for i, event in enumerate(self.events):
+            if event.from_id != current:
+                raise ValueError(
+                    f"event {i}: from {event.from_id!r}, but production was {current!r} "
+                    "(the first release, then each event's target)"
+                )
+            current = event.to
+        if self.production != current:
+            raise ValueError(
+                f"production {self.production!r} is not where the events lead ({current!r})"
+            )
 
 
 def load_release_file(path: Path) -> ReleaseFile:
@@ -131,9 +157,27 @@ def dumps_release_file(rf: ReleaseFile) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write `text` to a temporary file in `path`'s folder, then `os.replace` it onto `path`:
+    an interruption leaves either the old file or the new one, never half of it. The mode of
+    an existing file is kept (else 0644)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
 def dump_release_file(rf: ReleaseFile, path: Path) -> None:
-    """Write the manifest deterministically (see the module docstring)."""
-    Path(path).write_text(dumps_release_file(rf), encoding="utf-8")
+    """Write the manifest deterministically (see the module docstring), atomically."""
+    atomic_write_text(path, dumps_release_file(rf))
 
 
 def file_sha256(path: Path) -> str:

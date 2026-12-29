@@ -16,6 +16,9 @@ the served model digests from `/v1/models` and the L1-L5 statuses, and to MLflow
 Part 8 additions: `offset` skips queries before the warm-up (T0 measures questions 221-320),
 every run records its `load_average` (1/5/15 min, at its start and end), and `out` writes the
 run alone to an explicit path (release evidence; `serving.evidence` repeats and assembles runs).
+An `out` file is never overwritten, and while it is being measured `<out>.partial` records the
+run (status, and for repeats the runs so far); it is removed only once `out` is written, so an
+interrupted measurement leaves it behind and the next run with that `out` is refused.
 Also holds what `parity` shares: the protocol commit, the served-model summary, profile names,
 the metrics writer and MLflow logging.
 """
@@ -26,9 +29,10 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -42,6 +46,7 @@ from paperpilot.evaluation.pipeline import (
     mlflow_run,
     read_eval_split,
 )
+from paperpilot.release.schema import atomic_write_text
 from paperpilot.reranking.evaluate import latency_stats
 from paperpilot.serving.smoke import error_code, iter_sse, make_client
 
@@ -476,16 +481,71 @@ def load_average() -> list[float] | None:
 
 
 def write_json(path: Path, stats: dict[str, Any]) -> Path:
-    """Write `stats` to an explicit `--out` path (folders created)."""
+    """Write `stats` to an explicit `--out` path (folders created); an existing file is never
+    overwritten (exclusive creation, FileExistsError)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(stats, indent=2) + "\n")
+    with path.open("x") as f:
+        f.write(json.dumps(stats, indent=2) + "\n")
     return path
 
 
+def partial_path(out: Path) -> Path:
+    """`<out>.partial`: the marker of a measurement writing `out` that has not finished."""
+    return out.with_name(out.name + ".partial")
+
+
 def refuse_existing(out: Path | None) -> None:
-    """An `--out` file is evidence: never overwrite one (delete it first on purpose)."""
-    if out is not None and out.exists():
+    """An `--out` file is evidence: never overwrite one (delete it first on purpose), and never
+    start over an interrupted measurement (`<out>.partial`) without a deliberate deletion."""
+    if out is None:
+        return
+    partial = partial_path(out)
+    if partial.exists():
+        raise FileExistsError(
+            f"{partial} exists: an earlier measurement writing {out} did not finish. Read it, "
+            "delete it deliberately, and disclose the deletion and the reason in the results"
+        )
+    if out.exists():
         raise FileExistsError(f"{out} exists: an --out file is not overwritten; remove it first")
+
+
+@dataclass
+class Partial:
+    """The `<out>.partial` record of a running measurement (rewritten atomically on update)."""
+
+    path: Path
+    state: dict[str, Any] = field(default_factory=dict)
+
+    def update(self, **fields: Any) -> None:
+        self.state.update(fields)
+        atomic_write_text(self.path, json.dumps(self.state, indent=2) + "\n")
+
+
+@contextmanager
+def partial_marker(out: Path | None, kind: str, profile: str) -> Iterator[Partial | None]:
+    """While the body measures and writes `out`: `<out>.partial` with `status` "running"; on
+    any exception (KeyboardInterrupt included) `status` "aborted" and `aborted` "<reason>",
+    left in place, and the exception re-raised; removed once the body has returned (it writes
+    `out` last).
+    `out` None (the metrics/ files): no marker."""
+    if out is None:
+        yield None
+        return
+    marker = Partial(partial_path(out))
+    marker.update(
+        kind=kind,
+        profile=profile,
+        out=str(out),
+        status="running",
+        started_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    try:
+        yield marker
+    except BaseException as exc:
+        reason = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        marker.update(status="aborted", aborted=reason)
+        raise
+    marker.path.unlink()
 
 
 def measure(
@@ -630,17 +690,18 @@ def run_bench(
     check_profile(profile)
     refuse_existing(out)
     commit = require_protocol_commit(settings)
-    run, ready_s = measure(
-        settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
-        ready_timeout_s=ready_timeout_s, transport=transport, clock=clock,
-    )  # fmt: skip
-    if out is None:
-        previous = read_previous(metrics_path(settings, "bench", profile))
-        stats = bench_stats(profile, commit, run, ready_s, previous)
-        written = _write_metrics(settings, metrics_name("bench", profile), stats)
-    else:
-        stats = bench_stats(profile, commit, run, ready_s, {})
-        written = write_json(out, stats)
+    with partial_marker(out, "bench", profile):
+        run, ready_s = measure(
+            settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
+            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock,
+        )  # fmt: skip
+        if out is None:
+            previous = read_previous(metrics_path(settings, "bench", profile))
+            stats = bench_stats(profile, commit, run, ready_s, previous)
+            written = _write_metrics(settings, metrics_name("bench", profile), stats)
+        else:
+            stats = bench_stats(profile, commit, run, ready_s, {})
+            written = write_json(out, stats)
     if log_mlflow:
         log_to_mlflow(
             settings,

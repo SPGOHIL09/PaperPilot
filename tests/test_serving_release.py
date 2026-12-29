@@ -53,6 +53,9 @@ def release_json(
                 "reason": "proposal",
             },
         },
+        "events": [{"at": "t", "action": "promote", "from": "r1", "to": "r2", "reason": "promoted"}]
+        if production == "r2"
+        else [],
     }
 
 
@@ -100,12 +103,28 @@ def test_release_production_entry_is_served(env: dict[str, Any]) -> None:
     assert info.release.overrides == []
 
 
-def test_no_release_file_keeps_part7_defaults(env: dict[str, Any], tmp_path: Path) -> None:
-    for release_file in (None, tmp_path / "missing.json"):
-        info = load(env["settings"], release_file=release_file).models()
+def test_no_release_file_keeps_part7_defaults(
+    env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # an empty release_file ignores releases; the default path (not set) may be missing
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")  # no configs/release.json here
+    monkeypatch.delenv("PAPERPILOT_RELEASE_FILE", raising=False)
+    default = Settings(**env["settings"].model_dump(exclude={"release_file"}), _env_file=None)
+    assert "release_file" not in default.model_fields_set
+    for settings in (env["settings"].model_copy(update={"release_file": None}), default):
+        info = loader.load_service(settings).models()
         assert (info.retriever.name, info.reranker) == ("base", None)
         assert info.retriever.label == "default"
         assert info.release is None
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_explicit_missing_release_file_fails_startup(
+    env: dict[str, Any], tmp_path: Path, strict: bool
+) -> None:
+    with pytest.raises(loader.StartupError, match=r"is set but .*missing\.json does not exist"):
+        load(env["settings"], release_file=tmp_path / "missing.json", serve_strict=strict)
 
 
 def test_env_override_is_a_candidate(env: dict[str, Any]) -> None:
@@ -279,6 +298,67 @@ def test_bundle_release_file_is_preferred_unless_set(tmp_path: Path) -> None:
     assert loader.release_path(Settings(data_dir=root / "data", release_file=None)) is None
     in_bundle.unlink()
     assert loader.release_path(settings) == settings.release_file
+
+
+@pytest.fixture
+def bundled(env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """Serving from a bundle (release r2) in a working folder holding the image's default
+    configs/release.json (r2 too, the same bytes); `release_file` not set explicitly."""
+    root = tmp_path / "bundle"
+    (root / "data").mkdir(parents=True)
+    (root / bundle.BUNDLE_JSON).write_text("{}")
+    write_release(root / bundle.BUNDLE_RELEASE, release_json())
+    work = tmp_path / "app"
+    write_release(work / "configs" / "release.json", release_json())
+    monkeypatch.chdir(work)
+    monkeypatch.delenv("PAPERPILOT_RELEASE_FILE", raising=False)
+    values = env["settings"].model_dump(exclude={"release_file", "data_dir"})
+    settings = Settings(**values, data_dir=root / "data", _env_file=None)
+    write_bm25(settings)
+    assert loader.release_path(settings) == root / bundle.BUNDLE_RELEASE
+    return settings
+
+
+def test_bundle_and_image_release_agree(bundled: Settings) -> None:
+    info = loader.load_service(bundled).models()
+    assert info.release is not None and info.release.id == "r2"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        release_json(production="r1"),  # another production
+        {**release_json(), "events": []},  # same production, other bytes
+        "{not json",  # the image's file is broken: still a conflict
+    ],
+)
+def test_bundle_and_image_release_conflict(
+    bundled: Settings, image: dict[str, Any] | str, caplog: pytest.LogCaptureFixture
+) -> None:
+    write_release(Path("configs/release.json"), image)
+    with pytest.raises(loader.StartupError, match=r"the bundle's .* differs from"):
+        loader.load_service(bundled)
+    lenient = loader.load_service(bundled.model_copy(update={"serve_strict": False}))
+    assert lenient.models().release.id == "r2"  # the bundle's is served
+    assert "differs from configs/release.json" in caplog.text
+
+
+def test_bundle_without_image_release_is_served(bundled: Settings) -> None:
+    Path("configs/release.json").unlink()
+    assert loader.load_service(bundled).models().release.id == "r2"
+
+
+def test_image_release_unreadable(bundled: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = loader.file_sha256
+
+    def broken(path: Path) -> str:
+        if Path(path) == Path("configs/release.json"):
+            raise PermissionError("denied")
+        return real(path)
+
+    monkeypatch.setattr(loader, "file_sha256", broken)
+    with pytest.raises(loader.StartupError, match="denied"):
+        loader.load_service(bundled.model_copy(update={"serve_strict": False}))
 
 
 # ---------- serve bundle --from-release ----------

@@ -105,9 +105,22 @@ class NoProtocolGit(FakeGit):
         return None
 
 
+PROMOTED_AT = "2026-12-29T00:00:00Z"
+
+
 def manifest(**releases: dict[str, Any]) -> dict[str, Any]:
+    """r1 (baseline) and `releases`; production is the last, reached by one promote event."""
     rels = {"r1": json.loads(json.dumps(BASELINE)), **releases}
-    return {"schema": "release-v1", "production": list(rels)[-1], "releases": rels, "events": []}
+    production = list(rels)[-1]
+    events = [
+        {"at": PROMOTED_AT, "action": "promote", "from": "r1", "to": production, "reason": "x"}
+    ]
+    return {
+        "schema": "release-v1",
+        "production": production,
+        "releases": rels,
+        "events": events if production != "r1" else [],
+    }
 
 
 def write_manifest(root: Path, data: dict[str, Any]) -> Path:
@@ -216,6 +229,7 @@ def test_e5_releases_append_only(repo: Path) -> None:
     write_manifest(repo, current)
     removed = manifest(r2=passed_release(repo))
     removed["releases"]["r0"] = removed["releases"].pop("r1")
+    removed["events"][0]["from"] = "r0"
     assert "r0 changed or removed" in detail(
         run(repo, "r2", base_git(repo, json.dumps(removed))), "E5"
     )

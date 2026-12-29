@@ -142,6 +142,37 @@ def test_event_target_must_exist() -> None:
         ReleaseFile.model_validate(data)
 
 
+def event(frm: str, to: str, action: str = "promote") -> dict[str, Any]:
+    return {"at": "t", "action": action, "from": frm, "to": to, "reason": "x"}
+
+
+def test_production_follows_the_events() -> None:
+    back = [event("r1", "r2"), event("r2", "r1", "rollback")]
+    assert ReleaseFile.model_validate(manifest(production="r1", events=back)).production == "r1"
+    # the first release is the lowest-numbered one, wherever it sits in the file
+    reordered = manifest()
+    reordered["releases"] = dict(reversed(list(reordered["releases"].items())))
+    rf = ReleaseFile.model_validate(reordered)
+    assert rf.first_release() == "r1" and list(rf.releases) == ["r2", "r1"]
+
+
+@pytest.mark.parametrize(
+    ("over", "needle"),
+    [
+        ({"events": []}, "production 'r2' is not where the events lead \\('r1'\\)"),
+        ({"production": "r1"}, "production 'r1' is not where the events lead \\('r2'\\)"),
+        ({"events": [event("r2", "r2")]}, "event 0: from 'r2', but production was 'r1'"),
+        (
+            {"events": [event("r1", "r2"), event("r1", "r2")]},
+            "event 1: from 'r1', but production was 'r2'",
+        ),
+    ],
+)
+def test_production_and_events_must_agree(over: dict[str, Any], needle: str) -> None:
+    with pytest.raises(ValidationError, match=needle):
+        ReleaseFile.model_validate(manifest(**over))
+
+
 def test_missing_and_invalid_json(tmp_path: Path) -> None:
     with pytest.raises(ReleaseError, match="not found"):
         load_release_file(tmp_path / "nope.json")
@@ -177,7 +208,7 @@ def test_release_beats_defaults() -> None:
 
 
 def test_release_without_reranker_maps_to_none() -> None:
-    rf = ReleaseFile.model_validate(manifest(production="r1"))
+    rf = ReleaseFile.model_validate(manifest(production="r1", events=[]))
     assert effective_models(set(), "base", "ms-minilm", rf).reranker == "none"
 
 
