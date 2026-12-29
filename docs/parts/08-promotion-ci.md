@@ -401,3 +401,187 @@ uv run paperpilot eval compare-answers \
   independently audited. E3 and E4 catch a file changed after it was committed, not a file whose
   contents were wrong when it was written.
 - **The retriever weights are not pinned** (see E2 above).
+
+### Amendment 2 (before any measurement)
+
+Decided by the project owner on 2026-12-28, in a later commit than Amendment 1 (`37363e7`) and the
+protocol commit (`bf66913`).
+
+**This amendment is additive.** The protocol text and Amendment 1 above are unchanged from their
+commits: no threshold, rule or existing sentence was edited, and no rule changes. It only pins how
+the three container measurements (D1, D2 and T0) are produced, because the tools that write them
+did not exist when the protocol was written. Editing this file does not move the protocol commit
+(E3 uses the commit that first *added* the file).
+
+#### Status: nothing has been measured
+
+At the time of this amendment:
+
+- `metrics/release/r2/` holds **only** `gate.json` (still the incomplete gate file of Amendment 1).
+  `metrics/release/r1/` holds only its own `gate.json`. There is no `confirm_answers.json`,
+  `parity-docker-cpu-release.json`, `bench-docker-cpu-release.json` or `diag-threads.json`.
+- **No confirm run folder exists**: there is no `data/rag/runs/val-confirm-*` folder (the run
+  folders there are the earlier `tune-*`, `val-baseline-*`, `val-tune-*` and `test-baseline-*`
+  runs of Parts 4 to 6).
+- There is no `playground/t0/` folder, so no T0 bench file exists either. The files under
+  `metrics/serving/` are the Part 7 files and are not Part 8 evidence.
+- The reflog of the branch lists these commits since the protocol: `2d4b22e`, `8689633`, `8a66d8c`,
+  `d117f91`, `37363e7` (Amendment 1), `f4ae20b` (promote, rollback, sync-registry), `9e97583`
+  (serving reads the release) and `a7fed8b` (the bench tooling this amendment describes). By their
+  messages none of them adds a measurement file.
+- The drafter of this amendment had no shell: it listed the folders and read the reflog, but could
+  not run `ls` or `git log --stat -- metrics/release data/rag/runs`. The owner should run
+  `ls metrics/release/r2` and `git log --stat -- metrics/release data/rag/runs` before the first
+  measurement and confirm the two statements above.
+
+#### 1. Why
+
+The protocol says what D1, D2 and T0 must show, but the writers of their evidence files did not
+exist: `serve bench` had no `--offset`, `--repeat`, `--max-reruns` or `--out`, `serve parity` had no
+`--out`, there was no `serve assemble-sweep`, and the service did not report its thread count or
+its release. They were added in `a7fed8b` and `9e97583` (with `tests/test_serving_evidence.py`,
+which feeds the files they write through the real `check_d1`, `check_d2` and `check_t0`). This
+amendment pins the exact commands, so that the evidence is made one way, decided before it is
+made. **No rule or threshold changes**: T0's pick (lowest p50, within 5% take fewer threads), D1's
+97% and 0.005, and D2's 1,500 ms on the median of three p95 values are the constants in
+`src/paperpilot/release/rules.py`, as in the protocol.
+
+#### 2. T0: the thread sweep (four container starts)
+
+One container start per setting, with the release config (CPU, Qdrant server, `base` retriever,
+`ft-minilm` reranker over the top 50). `PAPERPILOT_SERVE_TORCH_THREADS` is **unset** for `default`,
+and set to `2`, `4` and `8` for the other three. For each start, run this bench (replace
+`<setting>` by `default`, `2`, `4` or `8`):
+
+```bash
+uv run paperpilot serve bench --url http://127.0.0.1:8000 --profile docker-cpu-threads \
+    --endpoint search --concurrency 1 --offset 200 --n 100 --wait-ready 600 \
+    --out playground/t0/bench-<setting>.json
+```
+
+Then assemble the four files into the T0 evidence:
+
+```bash
+uv run paperpilot serve assemble-sweep default=playground/t0/bench-default.json \
+    2=playground/t0/bench-2.json 4=playground/t0/bench-4.json 8=playground/t0/bench-8.json \
+    --out metrics/release/r2/diag-threads.json
+```
+
+- `--offset 200 --n 100` means the **warm-up is val QASPER questions 201-220** and the **measured
+  questions are 221-320** (1-based, in file order; the first 20 questions after the offset warm
+  up). `--concurrency 1` is explicit because the single-run default is levels 1 and 4.
+- `--wait-ready 600` polls `/ready` for up to 600 seconds first and records the time to ready.
+- `--out` writes this one run only to that path (not to `metrics/serving/`), and **refuses to
+  overwrite** an existing file.
+- `assemble-sweep` refuses a sweep unless: all four settings are given once, each file is a
+  single-run bench of `/v1/search` with a concurrency-1 level, `n` is 100, `warmup` 20 and `offset`
+  200, a reranker was served, a **numbered setting reported exactly that thread count** in
+  `/v1/models` (`torch_threads`), and all four served the same models (device, retriever, Qdrant,
+  reranker, LLM and digests) in the same search mode. It records the thread count each service
+  **reported**; for `default` that is whatever torch chose in the container. It prints the choice
+  of `choose_threads` on stderr, but the choice is the gate's (rule T0, report-only: nothing
+  passes or fails).
+- The four bench files in `playground/t0/` are git-ignored and **not committed**. The sweep file
+  records each one's path and sha256 (`source`, `source_sha256`) and copies its numbers, so a
+  reader can see which bytes were assembled, but cannot re-open them from the repository.
+- **After T0 and before D1 and D2**, the compose default for `serve_torch_threads` is set to the
+  T0 choice (the lowest p50; if candidates are within 5% of it, the fewer threads), in **its own
+  commit**. If the choice is `default`, the compose default stays unset. D1 and D2 then run with
+  that default.
+
+#### 3. D1: parity in the container
+
+On the running container, with the compose default from T0:
+
+```bash
+uv run paperpilot serve parity --url http://127.0.0.1:8000 --profile docker-cpu-release \
+    --out metrics/release/r2/parity-docker-cpu-release.json
+```
+
+- Do **not** pass `--check`: with a reranker loaded the check is chosen from `/v1/models` as P3
+  (`ft-minilm` on `base`). It sends every val query (QASPER and synthetic) with k=10, dense mode
+  and reranking on, and compares with `data/rerank/val/base/ft-minilm.jsonl`. D1 reads the
+  **868 val QASPER questions** of the file. P3's own status in the file is `report-only` on a CPU
+  device; the verdict is `check_d1`'s, not that status.
+- `--out` writes the file alone to that path and refuses to overwrite it.
+
+#### 4. D2: back-to-back latency in the container
+
+On the **same running container**, **after D1**:
+
+```bash
+uv run paperpilot serve bench --url http://127.0.0.1:8000 --profile docker-cpu-release \
+    --endpoint search --concurrency 1 --n 200 --repeat 3 --max-reruns 2 \
+    --out metrics/release/r2/bench-docker-cpu-release.json
+```
+
+- Offset 0 (the default) means the **warm-up is questions 1-20** and the **measured questions are
+  21-220**. Do **not** pass `--mode`: the service's default search mode is used and recorded, and
+  reranking is on by default.
+- `--repeat 3` runs the whole bench three times back to back and writes
+  `{"back_to_back": [...]}`: every run in the order it was made, errored runs included. With
+  `--max-reruns 2`, one more run follows each run with errors, at most twice, and then the runs
+  stop. `--repeat` and `--max-reruns` need `--out`, and only concurrency 1 is allowed. The gate
+  recounts the runs from the file: exactly three error-free runs, at most two errored runs.
+- Every run records `load_average` (1, 5 and 15 minutes) at its start and `load_average_end` at its
+  end.
+
+#### 5. Not fixed here
+
+The **container-start sequence** is not decided in this amendment: `docker compose up`,
+`serve push-index` into the container's Qdrant, how the release file and the bundle reach the
+container, and how the image tag and digest are recorded. It is finalized with the Dockerfile and
+compose step and recorded in a short Amendment 3 or in the results section, **before any run**.
+Until then these three commands say what is run against a running container, not how it is
+started.
+
+#### 6. Fixed by this amendment
+
+- **The judge model of the confirm runs** is the Settings default, `ollama_chat/llama3.1:8b`, on
+  both sides. (The gate only requires the same judge on both sides; this removes the TODO of
+  Amendment 1 section 4.)
+- **`PAPERPILOT_DATA_DIR` stays relative** (the default `data`), because D1 matches the recorded
+  reference path string `data/rerank/val/base/ft-minilm.jsonl` exactly. The parity and bench
+  commands run from the repository root, on the Mac, against the container's URL.
+- **`PAPERPILOT_PROTOCOL_COMMIT` is not set.**
+- **`--out` never overwrites.** An evidence file is written once. A rerun of a measurement needs a
+  **deliberate deletion** of the file first, and that deletion and the reason for it **must be
+  disclosed in the results**.
+
+#### 7. Checked by hand, not by the gate (disclosures)
+
+The gate cannot see these, so the owner checks them and the results section says what was found:
+
+- That the `default` start really had `PAPERPILOT_SERVE_TORCH_THREADS` **unset**. The sweep records
+  only the count the service reported.
+- D2's `offset` (0) and its recorded thread count, and that the **thread count of D2 equals the T0
+  choice**. The gate does not read `torch_threads`.
+- Whether the **container restarted between D1 and D2** (the service reports startup and the
+  thread count, but nothing compares them across files).
+- That D2's recorded `mode` is the search mode intended (the gate does not read it).
+- That the **load average is the host Mac's, not the container's**: the client (`serve bench`)
+  runs on the Mac and reads its own `os.getloadavg()`; the container runs in a VM under it.
+- The **question ranges and the back-to-back-ness** beyond what is recorded: for D2 and T0 the
+  gate checks `n` and `warmup`, a recorded load average and the error counts. It cannot check
+  that the questions were 21-220 or 221-320 (T0's `assemble-sweep` does check `offset` 200), nor
+  that the three runs were made without a pause.
+- **Recorded `protocol_commit` fields are not all Part 8's.** The sweep file and the
+  `{"back_to_back": ...}` wrapper record Part 8's protocol commit. The single-run bench files
+  and each run inside `back_to_back`, and the parity file, record the commit that added
+  `docs/parts/07-serving.md`, since those writers are the Part 7 tools. E3 uses git, not this
+  field.
+
+#### 8. What was added to the existing outputs (additive keys)
+
+The Part 7 bench and parity files keep every key they had. The new keys are:
+
+- In a bench run (`runs.<endpoint>`): `offset`, `load_average` and `load_average_end`. In the bench
+  file's top level: `measured_at`, `load_average` and `load_average_end` (those of the run just
+  made). With `offset` above 0, the `queries` text says how many questions were skipped; with 0 it
+  is the Part 7 text.
+- In the `served` block (bench and parity): `torch_threads` (torch's intra-op thread count as
+  reported by `/v1/models`, `None` if torch is not installed) and `release` (the id, the file's
+  sha256 and the overrides, or `None`).
+- New file shapes: `{"back_to_back": [...], "repeat", "max_reruns", "errored_runs", "protocol",
+  "protocol_commit", "note", "profile"}` for D2, and `{"sweep": {"default" | "2" | "4" | "8":
+  {"threads", "latency_ms", ...}}, "path", "mode", "n", "warmup", "offset", "served", ...}` for T0.
