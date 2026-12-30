@@ -71,3 +71,13 @@ Rules:
   null), split by paper_id (no paper appears in more than one split). Labels are stored as
   evidence text and re-mapped to chunk ids by the `eval_label` stage, so re-chunking only means
   rerunning it.
+- Part 8 owns `configs/release.json` (schema `release-v1`, `paperpilot.release.schema.ReleaseFile`):
+  `{schema, production, releases: {r<n>: {retriever, reranker|null, evaluated_with, gate: {verdict,
+  protocol_commit, evidence}, created_at, reason}}, events: [...]}`. Releases are append-only and only
+  `paperpilot release promote|rollback` move `production`. Serving picks models as explicit
+  `PAPERPILOT_RETRIEVER` / `PAPERPILOT_RERANKER` > production release > `Settings` defaults
+  (`paperpilot.release.runtime.effective_models`). Evidence lives under `metrics/release/<id>/`;
+  `paperpilot release gate --all` recomputes the gate files and CI fails on drift. Merge Part 8 PRs
+  with a merge commit only (squash or rebase breaks the protocol/evidence commit checks). Re-chunking
+  rewrites `data/eval/test.jsonl` labels via `eval_label`, which trips the gate's E6 check for released
+  candidates: treat it as a new release decision, not a quiet rerun.
