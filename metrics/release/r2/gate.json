@@ -61,7 +61,7 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "1 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
+      "detail": "2 evidence files first committed after the protocol commit; M1 / M2 files unchanged since it",
       "id": "E3",
       "limit": "Part 8 evidence first committed after the protocol commit; M1 / M2 files frozen",
       "source": null,
@@ -72,13 +72,13 @@
     {
       "blind": false,
       "blocking": true,
-      "detail": "proposal: 3 files hashed; they become the release's evidence",
+      "detail": "proposal: 4 files hashed; they become the release's evidence",
       "id": "E4",
       "limit": "recorded sha256 = file sha256",
       "source": null,
       "source_sha256": null,
       "status": "n_a",
-      "value": 3
+      "value": 4
     },
     {
       "blind": false,
@@ -185,7 +185,7 @@
     {
       "blind": true,
       "blocking": false,
-      "detail": "metrics/release/r2/diag-threads.json not found",
+      "detail": "report-only: compose default serve_torch_threads = 8 (p50 ms {'default': 1912.9316, '2': 2281.5204, '4': 1249.5638, '8': 1154.9667})",
       "id": "T0",
       "limit": {
         "settings": [
@@ -197,9 +197,9 @@
         "tie": 0.05
       },
       "source": "metrics/release/r2/diag-threads.json",
-      "source_sha256": null,
-      "status": "missing",
-      "value": null
+      "source_sha256": "dcd88d9b1e6cb3db39d6b30810e91f1f7cb31121cb0f99718113c05197a916bc",
+      "status": "pass",
+      "value": "8"
     }
   ],
   "components": {
@@ -214,6 +214,7 @@
   },
   "evidence": {
     "metrics/release/r2/confirm_answers.json": "4888a6489f62f87af94d6f063524f31a8f2317cd79ae7c62ae241bc55805b8de",
+    "metrics/release/r2/diag-threads.json": "dcd88d9b1e6cb3db39d6b30810e91f1f7cb31121cb0f99718113c05197a916bc",
     "metrics/reranker/final_test.json": "a7fb07fdb8b65aa0cc9740ff1875aaa6675b682e96e844d2d04f766f8dd5ca00",
     "metrics/reranker_selection.json": "7e26ab3bdd1630b990acc3e29feb6a154eff2b75a9f137b84b239541f1606097"
   },
