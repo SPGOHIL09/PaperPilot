@@ -1,0 +1,316 @@
+{
+  "protocol": "docs/parts/08-promotion-ci.md",
+  "protocol_commit": "bf66913fb03387ee29539d0314f4fb88a0280dfc",
+  "note": "T0 thread sweep: one bench per serve_torch_threads setting, reranked /v1/search at concurrency 1; the choice is the release gate's (rule T0)",
+  "path": "/v1/search",
+  "mode": "dense",
+  "n": 100,
+  "warmup": 20,
+  "offset": 200,
+  "served": {
+    "device": "cpu",
+    "retriever": "base",
+    "retriever_label": "default",
+    "qdrant": "server",
+    "reranker": "ft-minilm",
+    "reranker_label": "candidate",
+    "reranker_candidates": 50,
+    "llm": "ollama_chat/qwen2.5:7b",
+    "default_mode": "dense",
+    "app_version": "0.1.0",
+    "app_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+    "startup_s": {
+      "retriever": 4.221,
+      "selfcheck": 3.302,
+      "reranker": 0.232,
+      "llm": 0.026,
+      "catalog": 0.023,
+      "warmup": 3.091
+    },
+    "torch_threads": 11,
+    "release": {
+      "id": "r1",
+      "file_sha256": "71790b5b65ea8663d17631a482dcafce094397d2cea6d343ff494ab17d525a66",
+      "overrides": [
+        "reranker"
+      ]
+    },
+    "digests": {
+      "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+      "embedder_weights": null,
+      "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+      "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+      "ollama": null
+    }
+  },
+  "sweep": {
+    "default": {
+      "threads": 11,
+      "latency_ms": {
+        "n": 100,
+        "p50": 1912.9316,
+        "p95": 4783.1785,
+        "mean": 2395.4692,
+        "max": 5144.7045
+      },
+      "requests": 100,
+      "errors": 0,
+      "path": "/v1/search",
+      "mode": "dense",
+      "n": 100,
+      "warmup": 20,
+      "offset": 200,
+      "measured_at": "2026-12-30T01:10:58+00:00",
+      "load_average": [
+        11.91,
+        7.61,
+        4.92
+      ],
+      "load_average_end": [
+        11.85,
+        11.49,
+        7.75
+      ],
+      "profile": "docker-cpu-threads",
+      "served": {
+        "device": "cpu",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "server",
+        "reranker": "ft-minilm",
+        "reranker_label": "candidate",
+        "reranker_candidates": 50,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+        "startup_s": {
+          "retriever": 4.221,
+          "selfcheck": 3.302,
+          "reranker": 0.232,
+          "llm": 0.026,
+          "catalog": 0.023,
+          "warmup": 3.091
+        },
+        "torch_threads": 11,
+        "release": {
+          "id": "r1",
+          "file_sha256": "71790b5b65ea8663d17631a482dcafce094397d2cea6d343ff494ab17d525a66",
+          "overrides": [
+            "reranker"
+          ]
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+          "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+          "ollama": null
+        }
+      },
+      "source": "playground/t0/bench-default.json",
+      "source_sha256": "776864e74dd34374a920ba8ae70eebd58a58efe6d27176144f72ccc713ae3b42"
+    },
+    "2": {
+      "threads": 2,
+      "latency_ms": {
+        "n": 100,
+        "p50": 2281.5204,
+        "p95": 2540.9312,
+        "mean": 2193.1988,
+        "max": 4259.9428
+      },
+      "requests": 100,
+      "errors": 0,
+      "path": "/v1/search",
+      "mode": "dense",
+      "n": 100,
+      "warmup": 20,
+      "offset": 200,
+      "measured_at": "2026-12-30T01:15:41+00:00",
+      "load_average": [
+        9.87,
+        11.07,
+        7.67
+      ],
+      "load_average_end": [
+        7.43,
+        9.45,
+        7.85
+      ],
+      "profile": "docker-cpu-threads",
+      "served": {
+        "device": "cpu",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "server",
+        "reranker": "ft-minilm",
+        "reranker_label": "candidate",
+        "reranker_candidates": 50,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+        "startup_s": {
+          "retriever": 2.759,
+          "selfcheck": 1.455,
+          "reranker": 0.115,
+          "llm": 0.02,
+          "catalog": 0.016,
+          "warmup": 2.272
+        },
+        "torch_threads": 2,
+        "release": {
+          "id": "r1",
+          "file_sha256": "71790b5b65ea8663d17631a482dcafce094397d2cea6d343ff494ab17d525a66",
+          "overrides": [
+            "reranker"
+          ]
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+          "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+          "ollama": null
+        }
+      },
+      "source": "playground/t0/bench-2.json",
+      "source_sha256": "bde3cbb72e2ea87504a075409918b622246ef874f3ce5e91b720207b60f4bc7e"
+    },
+    "4": {
+      "threads": 4,
+      "latency_ms": {
+        "n": 100,
+        "p50": 1249.5638,
+        "p95": 1393.4606,
+        "mean": 1265.9171,
+        "max": 1765.5672
+      },
+      "requests": 100,
+      "errors": 0,
+      "path": "/v1/search",
+      "mode": "dense",
+      "n": 100,
+      "warmup": 20,
+      "offset": 200,
+      "measured_at": "2026-12-30T01:18:27+00:00",
+      "load_average": [
+        6.95,
+        9.25,
+        7.81
+      ],
+      "load_average_end": [
+        6.67,
+        8.35,
+        7.68
+      ],
+      "profile": "docker-cpu-threads",
+      "served": {
+        "device": "cpu",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "server",
+        "reranker": "ft-minilm",
+        "reranker_label": "candidate",
+        "reranker_candidates": 50,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+        "startup_s": {
+          "retriever": 1.955,
+          "selfcheck": 0.729,
+          "reranker": 0.111,
+          "llm": 0.017,
+          "catalog": 0.011,
+          "warmup": 1.26
+        },
+        "torch_threads": 4,
+        "release": {
+          "id": "r1",
+          "file_sha256": "71790b5b65ea8663d17631a482dcafce094397d2cea6d343ff494ab17d525a66",
+          "overrides": [
+            "reranker"
+          ]
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+          "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+          "ollama": null
+        }
+      },
+      "source": "playground/t0/bench-4.json",
+      "source_sha256": "8f461ec6d197e80b6fc9dda3baf1fcf099ad5b8c36f5d0735ec3bd2eedb3bb2d"
+    },
+    "8": {
+      "threads": 8,
+      "latency_ms": {
+        "n": 100,
+        "p50": 1154.9667,
+        "p95": 1232.9138,
+        "mean": 1160.0813,
+        "max": 1291.1012
+      },
+      "requests": 100,
+      "errors": 0,
+      "path": "/v1/search",
+      "mode": "dense",
+      "n": 100,
+      "warmup": 20,
+      "offset": 200,
+      "measured_at": "2026-12-30T01:20:59+00:00",
+      "load_average": [
+        6.61,
+        8.25,
+        7.66
+      ],
+      "load_average_end": [
+        7.19,
+        7.83,
+        7.57
+      ],
+      "profile": "docker-cpu-threads",
+      "served": {
+        "device": "cpu",
+        "retriever": "base",
+        "retriever_label": "default",
+        "qdrant": "server",
+        "reranker": "ft-minilm",
+        "reranker_label": "candidate",
+        "reranker_candidates": 50,
+        "llm": "ollama_chat/qwen2.5:7b",
+        "default_mode": "dense",
+        "app_version": "0.1.0",
+        "app_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+        "startup_s": {
+          "retriever": 1.892,
+          "selfcheck": 0.704,
+          "reranker": 0.076,
+          "llm": 0.016,
+          "catalog": 0.011,
+          "warmup": 1.096
+        },
+        "torch_threads": 8,
+        "release": {
+          "id": "r1",
+          "file_sha256": "71790b5b65ea8663d17631a482dcafce094397d2cea6d343ff494ab17d525a66",
+          "overrides": [
+            "reranker"
+          ]
+        },
+        "digests": {
+          "embedder": "BAAI/bge-small-en-v1.5@unpinned",
+          "embedder_weights": null,
+          "chunks": "b1377da22ad0a0df587acf4d12b00c2a31c3bce549377d58f0748404b0a96f98",
+          "reranker": "32ca15db9e5a11837697782757fa9af46fa1c270867c018d94c8e66a7beee009",
+          "ollama": null
+        }
+      },
+      "source": "playground/t0/bench-8.json",
+      "source_sha256": "3818e431477ae7cd6d438e762b370f25cb23f956920445f30e2b76764a50ebec"
+    }
+  }
+}
