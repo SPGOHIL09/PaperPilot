@@ -76,3 +76,15 @@ def test_models_report_whether_torch_threads_were_set() -> None:
         "title": "Torch Threads Set",
         "type": "boolean",
     }
+
+
+def test_models_report_public_search() -> None:
+    props = _schema()["components"]["schemas"]["ModelsResponse"]["properties"]
+    assert props["public_search"] == {"default": False, "title": "Public Search", "type": "boolean"}
+
+
+def test_limited_endpoints_document_429() -> None:
+    paths = _schema()["paths"]
+    for path in ("/v1/search", "/v1/ask", "/v1/ask/stream"):
+        (op,) = paths[path].values()
+        assert "429" in op["responses"], path

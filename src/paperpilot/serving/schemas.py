@@ -13,7 +13,9 @@ from paperpilot.rag.schema import Citation
 Query = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 ScoreKind = Literal["cosine", "bm25", "rrf", "reranker"]
 
-MAX_K = 50  # the largest k a request may ask for (`ask` is further capped by serve_max_k)
+# The largest k a request may ask for (`ask`, and `search` by a caller without the key under
+# serve_public_search, are further capped by serve_max_k).
+MAX_K = 50
 
 
 def arxiv_url(paper_id: str) -> str:
@@ -245,3 +247,6 @@ class ModelsResponse(BaseModel):
     torch_threads: int | None = None  # torch's intra-op threads; None: torch is not installed
     # True: serve_torch_threads set them (PAPERPILOT_SERVE_TORCH_THREADS); False: torch's default.
     torch_threads_set: bool = False
+    # True: POST /v1/search works without X-API-Key (serve_public_search); the other query
+    # endpoints still need it when the API has a key.
+    public_search: bool = False

@@ -1,3 +1,4 @@
+import os
 from datetime import date
 from pathlib import Path
 
@@ -5,6 +6,13 @@ import pytest
 from pydantic import ValidationError
 
 from paperpilot.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No exported PAPERPILOT_* variable leaks into the settings (they are built without .env)."""
+    for name in [n for n in os.environ if n.startswith("PAPERPILOT_")]:
+        monkeypatch.delenv(name)
 
 
 def test_defaults() -> None:
@@ -155,6 +163,9 @@ def test_part9_serving_defaults() -> None:
     assert s.serve_answers_per_client_hour == 0
     assert s.serve_answer_budget_per_day == 0
     assert s.serve_client_ip_header == ""
+    assert s.serve_public_search is False
+    for field in LIMITS:
+        assert getattr(s, field) == 0, field
 
 
 def test_part9_serving_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,12 +176,30 @@ def test_part9_serving_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings(_env_file=None)
     assert s.serve_log_sink == "stdout"
     assert (s.serve_answers_per_client_hour, s.serve_answer_budget_per_day) == (20, 500)
-    assert s.serve_client_ip_header == "X-Forwarded-For"
+    assert s.serve_client_ip_header == "x-forwarded-for"  # normalised
 
 
-@pytest.mark.parametrize(
-    "field", ["serve_log_sink", "serve_answers_per_client_hour", "serve_answer_budget_per_day"]
+def test_part9_limits_and_public_search_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_PUBLIC_SEARCH", "true")
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "k")  # public search needs a key
+    for n, field in enumerate(LIMITS, start=1):
+        monkeypatch.setenv(f"PAPERPILOT_{field.upper()}", str(n * 10))
+    s = Settings(_env_file=None)
+    assert s.serve_public_search is True
+    assert [getattr(s, f) for f in LIMITS] == [10, 20, 30, 40, 50, 60]
+
+
+LIMITS = (
+    "serve_search_per_client_minute",
+    "serve_search_per_client_day",
+    "serve_search_global_per_minute",
+    "serve_search_global_per_day",
+    "serve_answers_per_client_hour",
+    "serve_answer_budget_per_day",
 )
+
+
+@pytest.mark.parametrize("field", ["serve_log_sink", "serve_public_search", *LIMITS])
 def test_part9_empty_env_keeps_the_default(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     monkeypatch.setenv(f"PAPERPILOT_{field.upper()}", "")
     s = Settings(_env_file=None)
@@ -185,11 +214,46 @@ def test_part9_empty_env_keeps_the_default(monkeypatch: pytest.MonkeyPatch, fiel
         ("serve_answers_per_client_hour", -1),
         ("serve_answer_budget_per_day", -5),
         ("serve_answers_per_client_hour", "many"),
+        ("serve_search_per_client_minute", -1),
+        ("serve_search_per_client_day", -1),
+        ("serve_search_global_per_minute", -1),
+        ("serve_search_global_per_day", "lots"),
+        ("serve_public_search", "maybe"),
     ],
 )
 def test_part9_invalid_values_are_rejected(field: str, value: object) -> None:
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: value})
+
+
+def test_public_search_without_an_api_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_PUBLIC_SEARCH", "true")
+    with pytest.raises(ValidationError, match="serve_api_key"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "")  # empty is unset
+    with pytest.raises(ValidationError, match="serve_api_key"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "k")
+    assert Settings(_env_file=None).serve_public_search is True
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", ""),
+        ("   ", ""),
+        (" X-Forwarded-For ", "x-forwarded-for"),
+        ("CF-Connecting-IP", "cf-connecting-ip"),
+    ],
+)
+def test_client_ip_header_is_normalised(value: str, expected: str) -> None:
+    assert Settings(_env_file=None, serve_client_ip_header=value).serve_client_ip_header == expected
+
+
+@pytest.mark.parametrize("value", ["X-Forwarded For", "X-Förwarded-For", "x:y", "a\nb", "кл"])
+def test_invalid_client_ip_header_is_rejected(value: str) -> None:
+    with pytest.raises(ValidationError, match="header name"):
+        Settings(_env_file=None, serve_client_ip_header=value)
 
 
 def test_set_values_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:

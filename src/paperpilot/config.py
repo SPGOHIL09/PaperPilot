@@ -1,11 +1,12 @@
 """Central configuration. Every value can be overridden with a PAPERPILOT_* env var or .env."""
 
+import re
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Optional fields where an empty value (`PAPERPILOT_X=` in .env or compose) means "not set".
@@ -22,6 +23,9 @@ OPTIONAL_FIELDS = (
     "release_file",
     "serve_torch_threads",
 )
+
+# An HTTP header name (RFC 9110 token characters).
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 class Settings(BaseSettings):
@@ -118,11 +122,25 @@ class Settings(BaseSettings):
     # Where request and feedback log lines go: "file" (JSONL files in serve_log_dir) or "stdout"
     # (one JSON line each; serve_log_dir is then not used, e.g. on Cloud Run).
     serve_log_sink: Literal["file", "stdout"] = "file"
-    # Answers per client per hour; 0: no limit. Read and validated only (not enforced yet).
+    # True: POST /v1/search works without the API key (unkeyed callers get k capped at
+    # serve_max_k and the search limits below); a wrong key is still a 401. The answer, paper
+    # and feedback endpoints always need the key when serve_api_key is set. Requires
+    # serve_api_key (without a key every endpoint would be open, not just search).
+    serve_public_search: bool = False
+    # In-memory limits (serving/ratelimit.py, one instance); 0: no limit. Search limits apply to
+    # unkeyed callers only; a limited request gets 429 `rate_limited` with Retry-After.
+    serve_search_per_client_minute: int = Field(default=0, ge=0)
+    serve_search_per_client_day: int = Field(default=0, ge=0)
+    serve_search_global_per_minute: int = Field(default=0, ge=0)
+    serve_search_global_per_day: int = Field(default=0, ge=0)
+    # Answers (/v1/ask, /v1/ask/stream) per client per hour (keyed `bench-` requests are exempt);
+    # 0: no limit. 429 `rate_limited`.
     serve_answers_per_client_hour: int = Field(default=0, ge=0)
-    # Answers per day for the whole service; 0: no limit. Read and validated only (not enforced).
+    # Answers per UTC day for the whole service, bench included; 0: no limit. 429
+    # `answer_budget_exhausted`. Resets when the instance restarts.
     serve_answer_budget_per_day: int = Field(default=0, ge=0)
-    # Header holding the client IP (e.g. X-Forwarded-For); "": the socket peer. Not used yet.
+    # Header holding the client IP for the limits (e.g. X-Forwarded-For: its last entry); "":
+    # the socket peer. Never logged. Stored stripped and lower-cased; must be a valid header name.
     serve_client_ip_header: str = ""
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
@@ -185,6 +203,11 @@ class Settings(BaseSettings):
     @field_validator(
         "serve_log_dir",
         "serve_log_sink",
+        "serve_public_search",
+        "serve_search_per_client_minute",
+        "serve_search_per_client_day",
+        "serve_search_global_per_minute",
+        "serve_search_global_per_day",
         "serve_answers_per_client_hour",
         "serve_answer_budget_per_day",
         mode="before",
@@ -196,6 +219,24 @@ class Settings(BaseSettings):
             assert info.field_name is not None
             return cls.model_fields[info.field_name].default
         return value
+
+    @field_validator("serve_client_ip_header")
+    @classmethod
+    def _header_name(cls, value: str) -> str:
+        """Stripped and lower-cased; "" or a valid HTTP header name (a name that is not, e.g.
+        non-latin-1, would fail every request when the header is looked up)."""
+        value = value.strip().lower()
+        if value and not _HEADER_NAME.fullmatch(value):
+            raise ValueError(f"not a valid HTTP header name: {value!r}")
+        return value
+
+    @model_validator(mode="after")
+    def _public_search_needs_a_key(self) -> Self:
+        """serve_public_search without serve_api_key would leave every endpoint open, not just
+        search: refuse it."""
+        if self.serve_public_search and self.serve_api_key is None:
+            raise ValueError("serve_public_search=true needs serve_api_key to be set")
+        return self
 
     @property
     def raw_dir(self) -> Path:

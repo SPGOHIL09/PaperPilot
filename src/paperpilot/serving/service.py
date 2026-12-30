@@ -392,10 +392,12 @@ class ServingService:
             raise UnknownPaper(f"unknown paper {req.paper_id!r}")
         return mode
 
-    def search(self, req: SearchRequest, request_id: str) -> SearchResponse:
+    def search(self, req: SearchRequest, request_id: str, cap_k: bool = False) -> SearchResponse:
+        """Retrieval only. `cap_k`: cap k at serve_max_k as `ask` does (public callers)."""
         start = self._clock()
         mode = self.validate(req)
-        r = self._retrieve(req, req.k or self.info.search.top_k, mode)
+        k = self._ask_k(req) if cap_k else req.k or self.info.search.top_k
+        r = self._retrieve(req, k, mode)
         return SearchResponse(
             request_id=request_id,
             query=req.query,

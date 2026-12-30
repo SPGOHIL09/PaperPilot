@@ -7,8 +7,9 @@ is not used. With `serve_log_queries=False` the query (and a feedback comment) i
 length. Appends are serialised by a lock; a failure to write is logged as a warning and never
 fails the request.
 
-A request record's `auth` is "bench" (the request id starts with "bench-"), "keyed" (a valid
-API key was presented) or "public". No API key, client IP or answer text is ever logged.
+A request record's `auth` is "bench" (the request id starts with "bench-" and, when the API has a
+key, a valid key was presented), "keyed" (a valid API key was presented) or "public". No API key,
+client IP or answer text is ever logged.
 """
 
 import json
@@ -39,9 +40,11 @@ AuthClass = Literal["public", "keyed", "bench"]
 Sink = Literal["file", "stdout"]
 
 
-def auth_class(request_id: str, keyed: bool) -> AuthClass:
-    """ "bench" for a `bench-` request id, else "keyed" with a valid API key, else "public"."""
-    if request_id.startswith(BENCH_PREFIX):
+def auth_class(request_id: str, keyed: bool, key_configured: bool = False) -> AuthClass:
+    """ "bench" for a `bench-` request id, else "keyed" with a valid API key, else "public".
+    With a configured API key the prefix counts only together with a valid key (anyone can
+    send a `bench-` request id): an unkeyed `bench-` request is "public"."""
+    if request_id.startswith(BENCH_PREFIX) and (keyed or not key_configured):
         return "bench"
     return "keyed" if keyed else "public"
 
@@ -85,9 +88,11 @@ class RequestLog:
         error_code: str | None = None,
         info: ModelsResponse | None = None,
         auth: AuthClass | None = None,
+        log_query: bool = True,
     ) -> bool:
         """Append one request record; True when it was written. `auth` None: "bench" or
-        "public" from the request id (see `auth_class`)."""
+        "public" from the request id (see `auth_class`). `log_query=False`: only the query's
+        length, whatever `serve_log_queries` says (e.g. a rate-limited flood)."""
         if not self.enabled:
             return False
         try:
@@ -102,7 +107,7 @@ class RequestLog:
                 "auth": auth or auth_class(request_id, keyed=False),
             }
             if req is not None:
-                record.update(self._text("query", req.query))
+                record.update(self._text("query", req.query, log_query))
                 record.update(k=req.k, mode=req.mode, rerank=req.rerank, paper_id=req.paper_id)
             if info is not None:
                 record.update(
@@ -135,10 +140,10 @@ class RequestLog:
 
     # ----- internals -----
 
-    def _text(self, name: str, text: str) -> dict[str, Any]:
-        """`{name, name_len}`, or only the length when queries are not logged."""
+    def _text(self, name: str, text: str, keep: bool = True) -> dict[str, Any]:
+        """`{name, name_len}`, or only the length when queries are not logged (or not `keep`)."""
         out: dict[str, Any] = {f"{name}_len": len(text)}
-        if self.log_queries:
+        if self.log_queries and keep:
             out[name] = text
         return out
 

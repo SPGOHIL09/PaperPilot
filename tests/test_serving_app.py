@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,13 @@ from serving_fakes import FakeLLM, FakeReranker, FakeStreamLLM, make_service, ma
 
 QUERY = "which model freezes pretrained weights with low-rank adapters"
 KEY = "sk-secret-serve"
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No exported PAPERPILOT_* variable leaks into the settings (make_settings skips .env)."""
+    for name in [n for n in os.environ if n.startswith("PAPERPILOT_")]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture
@@ -614,6 +622,13 @@ def test_request_log_auth_with_a_key(settings: Settings) -> None:
     wrong = {"X-API-Key": "wrong-key"}
     assert c.post("/v1/ask", json={"query": QUERY}, headers=wrong).status_code == 401
     c.post("/v1/search", json={"query": QUERY}, headers={**good, "X-Request-ID": "bench-key-01"})
+    # With a configured key, the prefix alone is not "bench" (anyone can send it).
+    assert (
+        c.post(
+            "/v1/ask", json={"query": QUERY}, headers={"X-Request-ID": "bench-nokey-1"}
+        ).status_code
+        == 401
+    )
     records = request_logs(keyed)
     assert [(r["status"], r["auth"]) for r in records] == [
         (200, "keyed"),
@@ -622,7 +637,8 @@ def test_request_log_auth_with_a_key(settings: Settings) -> None:
         (422, "keyed"),
         (401, "public"),
         (401, "public"),  # a wrong key is rejected, never "keyed"
-        (200, "bench"),  # the bench prefix wins over the key
+        (200, "bench"),  # a valid key and the bench prefix
+        (401, "public"),
     ]
     for path in keyed.serve_log_dir.iterdir() if keyed.serve_log_dir else []:
         text = path.read_text()
