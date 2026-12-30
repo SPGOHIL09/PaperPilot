@@ -12,7 +12,8 @@
 # A published image instead of a local build (Part 8; the GHCR package is private, so
 # `docker login ghcr.io` first):
 #   PAPERPILOT_IMAGE=ghcr.io/spgohil09/paperpilot-api:sha-<short> docker compose up -d --no-build
-# Torch threads in the API: PAPERPILOT_SERVE_TORCH_THREADS=<n> (unset: torch's default).
+# Torch threads in the API: PAPERPILOT_SERVE_TORCH_THREADS=<n> (default 8: the lowest p50
+# of the Part 8 thread sweep, metrics/release/r2/diag-threads.json; torch's own default is one per core).
 # The release: the bundle's release.json, else the image's /app/configs/release.json;
 # PAPERPILOT_RELEASE_FILE overrides it (a path inside the container; empty ignores releases).
 # Secrets (API keys) are passed through from the shell / .env at run time, never baked in.
@@ -65,7 +66,7 @@ services:
       PAPERPILOT_LLM_MOCK_RESPONSE:
       PAPERPILOT_RETRIEVER:
       PAPERPILOT_RERANKER:
-      PAPERPILOT_SERVE_TORCH_THREADS:
+      PAPERPILOT_SERVE_TORCH_THREADS: ${PAPERPILOT_SERVE_TORCH_THREADS:-8}
       PAPERPILOT_RELEASE_FILE:
       # Weight digests strict startup verifies (e.g. r2 served via PAPERPILOT_RERANKER=ft-minilm).
       PAPERPILOT_SERVE_EXPECTED_EMBEDDER_DIGEST:
