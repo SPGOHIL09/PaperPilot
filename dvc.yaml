@@ -523,7 +523,11 @@ stages:
       - src/paperpilot/evaluation/guardrails.py
       - metrics/reranker_selection.json  # M1
       - metrics/reranker/final_test.json  # M2
-      - metrics/release/r2  # the r2 evidence (R0-R2, D1, D2, T0) and its gate file
+      # The r2 evidence file by file (not the directory, which holds the r2/gate.json output):
+      # R0-R2 and T0. D1 / D2 (parity-, bench-docker-cpu-release.json) were not measured after
+      # the R2 fail; add them here if they ever are.
+      - metrics/release/r2/confirm_answers.json
+      - metrics/release/r2/diag-threads.json
     metrics:
       - metrics/release_gate.json:
           cache: false

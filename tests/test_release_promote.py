@@ -519,6 +519,28 @@ def test_sync_refuses_a_stale_or_failing_gate_file(repo: Path) -> None:
         sync(repo, fake())
 
 
+@pytest.mark.parametrize(
+    ("content", "needle"),
+    [(b'{"release": "r1"', "not valid JSON"), (b"\xff\xfe", "not valid JSON"), (b"[]", "object")],
+)
+def test_sync_refuses_a_corrupt_gate_file(repo: Path, content: bytes, needle: str) -> None:
+    (repo / gate.GATE_FILE).write_bytes(content)
+    client = fake()
+    with pytest.raises(reg.RegistryError, match=needle):
+        sync(repo, client)
+    assert client.calls == [] and not client.runs
+
+
+def test_cli_sync_registry_corrupt_gate_file(
+    cli_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(release_cli, "MlflowRegistry", lambda settings: fake())
+    (cli_repo / gate.GATE_FILE).write_text("{")
+    result = invoke("sync-registry")
+    assert result.exit_code == 1 and "Error:" in result.output and "not valid JSON" in result.output
+    assert isinstance(result.exception, SystemExit)  # a clean exit, not a traceback
+
+
 def test_released_at_falls_back_to_created_at(repo: Path) -> None:
     rf = load_release_file(repo / ev.RELEASE_FILE)
     assert reg.released_at(rf) == "unknown"

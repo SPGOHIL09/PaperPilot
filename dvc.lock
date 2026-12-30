@@ -1992,11 +1992,14 @@ stages:
       hash: md5
       md5: 3439ee72e5a61954b98cdd3229a754ef
       size: 464
-    - path: metrics/release/r2
+    - path: metrics/release/r2/confirm_answers.json
       hash: md5
-      md5: 9442cd454d7fbc5143720da1c5d1179e.dir
-      size: 6349
-      nfiles: 1
+      md5: caff92c51ce7b92409a5bf970593695a
+      size: 3593
+    - path: metrics/release/r2/diag-threads.json
+      hash: md5
+      md5: a7b87ada1af0a0f9b9d694f1e928903e
+      size: 9084
     - path: metrics/reranker/final_test.json
       hash: md5
       md5: 277fa74214646ba994eb7ae562e36555
@@ -2011,9 +2014,9 @@ stages:
       size: 1620
     - path: src/paperpilot/release
       hash: md5
-      md5: 22e92195bd0108a3ed0d4e24f2c592f5.dir
-      size: 69570
-      nfiles: 7
+      md5: 2bdf094eada701e8fe86e0c6249cd86f.dir
+      size: 99030
+      nfiles: 9
     outs:
     - path: metrics/release/r1/gate.json
       hash: md5
@@ -2021,8 +2024,8 @@ stages:
       size: 982
     - path: metrics/release/r2/gate.json
       hash: md5
-      md5: 734a762fcda31b00ff9491e0aadff7dc
-      size: 6349
+      md5: 48900341f785f192f244b09f4422f077
+      size: 7362
     - path: metrics/release_gate.json
       hash: md5
       md5: 40f3d9ba76dc1cb8b81dd9b2229462dc

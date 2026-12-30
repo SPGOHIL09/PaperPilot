@@ -183,8 +183,13 @@ def _check_gate_file(
     gate_path = repo_root / GATE_FILE
     if not gate_path.is_file():
         raise RegistryError(f"{GATE_FILE} not found: run `paperpilot release gate --write`")
-    text = gate_path.read_text(encoding="utf-8")
-    gate = json.loads(text)
+    try:
+        text = gate_path.read_text(encoding="utf-8")
+        gate = json.loads(text)
+    except ValueError as e:  # JSONDecodeError, UnicodeDecodeError
+        raise RegistryError(f"{GATE_FILE} is not valid JSON ({e}): regenerate it") from None
+    if not isinstance(gate, dict):
+        raise RegistryError(f"{GATE_FILE} is not a JSON object: regenerate it")
     if gate.get("release") != rf.production:
         raise RegistryError(
             f"{GATE_FILE} is the gate of {gate.get('release')!r}, production is "
