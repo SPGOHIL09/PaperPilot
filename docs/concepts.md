@@ -2226,10 +2226,12 @@ the before and after.
 
 **Part 8 followed it up (built; [14.8](#148-thread-tuning-and-container-latency)).** `Settings` now has
 `serve_torch_threads` (optional, at least 1; it caps torch's threads before any model loads, and
-`/v1/models` reports the effective count). A pre-registered sweep, T0, ran reranked `/v1/search` in
+`/v1/models` reports the effective count and, additively, `torch_threads_set`: true when the setting
+set it, false when torch's default is in force). A pre-registered sweep, T0, ran reranked `/v1/search` in
 the container with torch's default (11 threads here), 2, 4 and 8: p50 **1,913, 2,282, 1,250 and 1,155
-ms**. 8 threads had the lowest p50, so the compose default is
-`PAPERPILOT_SERVE_TORCH_THREADS=8`. It agrees in direction with the finding above (11 is slow), and
+ms**. 8 threads had the lowest p50, so the compose default is 8 when the variable is unset (the line is
+`${PAPERPILOT_SERVE_TORCH_THREADS-8}`, no colon: set but empty gives torch's own default). The
+cap is not clamped to the container's CPUs, so a 2 to 4 core host would oversubscribe. It agrees in direction with the finding above (11 is slow), and
 shows too few is slow as well for the heavier reranker. The caveats are the same as for every run in
 this section: the host was busy during the first two runs (load average 11.9 and 9.9 at their start,
 against 6.6 to 7.0 for the last two), the settings ran in a fixed order while the load fell, and each
@@ -2367,7 +2369,8 @@ claims to be, not that it is true (it cannot):
 - **E5, append-only:** against the base (`main`, or the push's `before`), no release was changed or
   removed, they are still first and in order, and the base's events are a **prefix** of the current
   ones. Amendment 1 found the first version compared the manifest with itself on a push to `main`, so
-  it always passed; now a base that resolves to HEAD is `missing`.
+  it always passed; now an explicit base that resolves to HEAD is `missing`, and the default base on
+  `main` falls back to `HEAD^1` (the push's previous commit) rather than HEAD.
 - **E6, the test split stays closed:** no test-split file changed since the protocol commit.
 - **E2, a digest chain:** the reranker digest must be the same in the release, the Part 6 selection,
   the final test, the confirm run and the digest the service reported in the container runs; the
@@ -2377,7 +2380,9 @@ claims to be, not that it is true (it cannot):
 
 The git requirements have a consequence: **merge the PR with a merge commit.** A squash or rebase
 merge creates new SHAs, so the protocol commit and the evidence commits stop being the ones the
-manifest and E3 refer to. And CI recomputes everything: the `gate` job runs `release gate --all` and
+manifest and E3 refer to. Said plainly, a squash or rebase merge **permanently breaks the gate on `main`**
+(E3 and all three committed gate files; the reviewer reproduced it in a throwaway clone, I did not run it),
+so choose "Create a merge commit". And CI recomputes everything: the `gate` job runs `release gate --all` and
 fails if any committed gate file differs from the recomputation.
 
 #### Go deeper (14.3)
@@ -2516,9 +2521,9 @@ tag only (`python:3.12.16-slim-bookworm` and `ghcr.io/astral-sh/uv:0.13.10` in `
 **Rollback** is returning production to a known-good state fast. The design rules here:
 - The way out is always the **baseline**, `r1`, which carries no evidence, so rollback does not depend on
   the evidence of the release you are leaving. It still needs a valid manifest (E1) and a base to check
-  append-only against (E5). Without `--base-ref` the base falls back to `origin/main`, then `main`; it
-  refuses only when no base resolves or the base resolves to HEAD (for example on `main` after the
-  merge: pass `--base-ref HEAD^1` there).
+  append-only against (E5). Without `--base-ref` the base falls back to `origin/main`, then `main`, and
+  when that is HEAD itself (`main` after a merge) to `HEAD^1`, as CI does on a push; it refuses only
+  when no base resolves or an explicit `--base-ref` resolves to HEAD.
 - It is **gated like a promotion** (the target must still recompute to `baseline` or `pass` as production
   of the new manifest) and has **no force flag**: an emergency path that skips the rules becomes the way
   round the rules.
@@ -2555,7 +2560,10 @@ right number is empirical, so Part 8 pre-registered a **sweep** (rule T0): run r
 (50 candidates) at concurrency 1 on val QASPER questions 221-320 for `serve_torch_threads` in default,
 2, 4, 8, and take the **lowest p50**; within 5% of it, take the **fewer threads**. Result (p50, ms):
 default (11) **1,913**, 2 **2,282**, 4 **1,250**, 8 **1,155**, so the compose default is 8
-(`PAPERPILOT_SERVE_TORCH_THREADS: ${...:-8}`, commit `64f8400`). Both extremes are slower than the
+(`PAPERPILOT_SERVE_TORCH_THREADS: ${...-8}`: unset gives 8, set but empty gives torch's own default;
+the sweep tool now requires the `default` setting to report `torch_threads_set` false, but the committed
+`r2` sweep predates that field, so for `r2` "the default run had the variable unset" is a by-hand
+check). Both extremes are slower than the
 middle for this workload; the p95 shows it more strongly (default 4,783 ms against 1,233 ms at 8).
 
 Why to distrust the exact choice (it is in the doc, restated): the host's **load average** was 11.9

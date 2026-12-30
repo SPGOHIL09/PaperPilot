@@ -1154,9 +1154,17 @@ From `metrics/release/r2/diag-threads.json`:
 **The rule (T0):** take the lowest p50 (1,155.0 ms at 8 threads); candidates within 5% of it
 (up to 1,212.7 ms) would lose to a setting with fewer threads. 4 threads (1,249.6 ms) is outside the
 band, so the choice is **8** (`choose_threads` in `rules.py`). The compose line is now
-`PAPERPILOT_SERVE_TORCH_THREADS: ${PAPERPILOT_SERVE_TORCH_THREADS:-8}` (commit `64f8400`); a shell
-variable still overrides it. Torch's own default inside this container was 11 threads (reported by the
-service; torch sizes it from the cores it sees in the Docker VM).
+`PAPERPILOT_SERVE_TORCH_THREADS: ${PAPERPILOT_SERVE_TORCH_THREADS-8}` (first committed as `:-8` in
+`64f8400`, then changed to `-8`, without the colon, in a later commit): **unset gives 8; set to a number
+gives that number; set but empty gives torch's own default** (one thread per core). A shell variable
+still overrides the default. `/v1/models` has an additive `torch_threads_set` boolean (true when
+`serve_torch_threads` set the count, false when torch's default is in force; from `loader.py`), the bench
+`served` block records it, and `serve assemble-sweep` now requires the `default` entry of a sweep to
+report `torch_threads_set` false. **The committed `r2` sweep predates that field**, so it records no
+`torch_threads_set`; the gate's own check (`check_t0`) is unchanged and still passes it. That the `default`
+run really had the variable unset (it was started with `env -u`) therefore stays a **by-hand check** for `r2`.
+Torch's own default inside this container was 11 threads (reported by the service; torch sizes it from the
+cores it sees in the Docker VM).
 
 **What it shows.** Too many threads is slow (11 threads: p50 1.65x the 8-thread value, p95 3.9x) and
 too few is also slow (2 threads: p50 1.98x), because a 50-pair cross-encoder is real compute, not the
@@ -1174,8 +1182,11 @@ thread per core is slow (concepts 13.11).
   I cannot separate "8 threads is better than 4" (1,155 against 1,250 ms, 8%) from "the machine was
   quieter". One run per setting, no repeats. The rule was applied as pre-registered; the evidence
   for the exact choice between 4 and 8 is weak.
-- **It is one Docker VM.** The VM reported 11 default threads. Eight may oversubscribe a smaller
-  host. This is my reading, not a test; set the variable to your core count.
+- **It is one Docker VM, and the cap is not clamped.** The VM reported 11 default threads. The code
+  calls `torch.set_num_threads(8)` with the value it is given and does not cap it at the container's
+  CPUs, so on a 2 to 4 core host 8 threads would oversubscribe. This is my reading, not a test; set the
+  variable to your core count. Note too that production `r1` has no reranker, yet it now runs with a
+  thread setting chosen on `r2`'s reranked workload.
 - **T0 is not D2.** The 8-thread p95 of 1,233 ms is one run on questions 221-320 under load. D2 (median of three
   back-to-back p95 values against 1,500 ms on questions 21-220) was not run, so this does not show that
   D2 would have passed.
@@ -1214,13 +1225,18 @@ uv run paperpilot release gate --all --base-ref main          # what CI runs; ex
 uv run paperpilot release show                                 # print the production release
 ```
 
-`--base-ref` is the git ref E5 compares the manifest with (the PR base or the push's `before`). A
-base that resolves to HEAD is refused (`missing`), because comparing a file with itself proves
-nothing. **`--base-ref main` works only before the merge**: on `main` after the merge, `main` is HEAD,
-E5 becomes `missing`, `r1` recomputes `incomplete` and the committed gate files drift. On `main` use
-`--base-ref HEAD^1` (the first parent of the merge commit, which is what CI does on a push). Without
-`--base-ref` the base falls back to `origin/main`, then `main`. Never add `--write` while learning:
-it rewrites the gate files.
+`--base-ref` is the git ref E5 compares the manifest with (the PR base or the push's `before`). An
+**explicit** `--base-ref` that resolves to HEAD still gives E5 `missing`, because comparing a file with
+itself proves nothing: `--base-ref main` works only before the merge (on `main` after the merge, `main`
+is HEAD, so E5 is `missing`, `r1` recomputes `incomplete` and the gate files drift). **Without
+`--base-ref`** the base is the first of `origin/main`, `main` that resolves, and **if that is HEAD
+itself (`main` after a merge) the gate now uses HEAD's first parent, `HEAD^1`**, which is what CI does
+on a push (`gate._base` in `gate.py`; tested with a real git merge commit in
+`tests/test_release_gate.py`). So on `main` after the merge, plain `release gate --all` does the right
+thing, and `--base-ref HEAD^1` is the explicit way to say the same. Also: **`release gate --write`
+writes nothing and exits 1 when E5 is `missing`**, so a `dvc repro` of the `release_gate` stage with
+no usable base cannot leave drifted gate files behind. Never add `--write` while learning: it
+rewrites the gate files.
 
 **`release promote`** (from code, `promote.promote`):
 
@@ -1270,7 +1286,8 @@ release onto MLflow, one way (manifest to registry, never back).
 uv run paperpilot release sync-registry --base-ref main
 ```
 
-It refuses unless `configs/release.json` is committed, `metrics/release_gate.json` is byte-equal to
+It refuses unless `configs/release.json` is committed, `metrics/release_gate.json` is valid JSON (a
+corrupt file is a clean `RegistryError`, not a traceback) and byte-equal to
 the gate recomputed now (verdict `baseline` or `pass`), the registry version exists and its
 `model_digest` tag equals the release's digest. Everything is checked before anything is changed. It
 then sets the alias `production` on the registered versions the release names (`paperpilot-embedder`,
@@ -1308,7 +1325,7 @@ registry in this part.
 | Job | Runs on | What it does |
 |---|---|---|
 | `check` | PR, push to `main`, manual | `uv sync --locked`, ruff (lint and format check), mypy, pytest. Unit tests need no network or GPU. |
-| `gate` | PR, push to `main`, manual | Full-history checkout (`fetch-depth: 0`; the gate refuses a shallow clone). Works out a base ref (the PR base, the push's `before`, or `HEAD^1`), then `release gate --all --base-ref ... --summary`: recomputes every release and proposal from the committed evidence and fails on a fail or incomplete production verdict, a committed gate file that differs from the recomputation, or a gate file that belongs to no release. It re-measures nothing. |
+| `gate` | PR, push to `main`, manual | Full-history checkout (`fetch-depth: 0`; the gate refuses a shallow clone). Works out a base ref (the PR base, the push's `before`, or for a manual run the merge base with `origin/main`, `HEAD^1` when that is HEAD, i.e. a dispatch from `main`, failing closed when there is no merge base), then `release gate --all --base-ref ... --summary`: recomputes every release and proposal from the committed evidence and fails on a fail or incomplete production verdict, a committed gate file that differs from the recomputation, or a gate file that belongs to no release. It re-measures nothing. |
 | `docker` | PR, push to `main`, manual | Builds the amd64 image; C1 (<= 2.0 GB measured with `du`, non-root uid 10001); imports; compose config and an empty-bundle smoke (`/health` 200 within 15 s, `/ready` 503); then `docker/ci-e2e.sh` (C3). |
 | `publish` | push to `main`, or a manual run | `needs` check, gate, docker. See below. |
 
@@ -1339,7 +1356,10 @@ guard keeps `:main` from moving backwards.
 
 **Merge with a merge commit only.** Squash and rebase merges create new commit SHAs, which rewrites the
 protocol commit and the evidence commits. E3 ("evidence committed after the protocol commit, which is
-an ancestor of HEAD") and the drift check would then break.
+an ancestor of HEAD") and the drift check would then break. Said plainly: **a squash or rebase merge
+permanently breaks the gate on `main`** (E3 and all three committed gate files). My reading is that no
+later commit repairs it, because the protocol commit it depends on is no longer in the history. The
+reviewer reproduced the break in a throwaway clone; I did not run it. In the GitHub merge dialog choose "Create a merge commit".
 
 **Enforcement lives in the `publish` job.** The repository is private and the GitHub plan is
 unconfirmed (assumed Free). GitHub's branch protection and required status checks on private
@@ -1358,7 +1378,10 @@ running the e2e script locally:
 - that the package is **private** and **linked** to the repository;
 - that **attestations** (provenance, SBOM) survive the retag;
 - the **Hugging Face retry path** in the e2e bundle build (only the success path was exercised);
-- that a manual `workflow_dispatch` can be started from a branch before the file is on `main`.
+- that a manual `workflow_dispatch` can be started from a branch before the file is on `main`. The
+  expectation (not a verified fact) is that it **cannot**: GitHub offers a manual run only for a workflow
+  file whose `workflow_dispatch` trigger exists on the default branch, so a manual publish from a branch
+  is impossible before the merge.
 
 ## Disclosures
 
@@ -1380,8 +1403,23 @@ running the e2e script locally:
   suggests it mislabels some correct, well-cited answers; that is a hypothesis.
 - **The confirm runs append to the DVC-tracked `data/rag/llm_cache`**, which needs `dvc commit` and
   `dvc push` (protocol disclosure). I did not check whether that was done.
-- **Merge-commit-only is a requirement you must remember at merge time**; nothing enforces it.
+- **Merge-commit-only is a requirement you must remember at merge time**; nothing enforces it, and
+  a squash or rebase merge permanently breaks the gate on `main` (see "CI and the publish pipeline").
 - **Branch enforcement is weak on a Free plan**; the real check is in `publish`.
+- **The `release_gate` DVC stage** (`dvc.yaml`) now lists the two `r2` evidence files individually
+  (`confirm_answers.json` and `diag-threads.json`; not the directory, which also holds the stage's own
+  `r2/gate.json` output). The D1 and D2 files are not listed because they were never measured. The
+  stage runs `release gate --all --write`, which writes nothing and exits 1 when E5 is `missing`.
+- **Known gaps, not fixed** (found in review and in the later commits):
+  - `torch.set_num_threads(8)` is not capped at the container's CPUs: a 2 to 4 core host would
+    oversubscribe, and `r1` (no reranker) now runs with a setting chosen on `r2`'s reranked workload.
+  - If `PAPERPILOT_PROTOCOL_COMMIT` is set, Part 8 evidence would be stamped with another part's label
+    (for example Part 5's). That is a recorded label only; E3 uses git, not the field.
+  - `publish` does not check that the tag points at `$DIGEST` after `imagetools create`.
+  - A later re-chunk rewrites the labels in `data/eval/test.jsonl` through the `eval_label` stage, which
+    would trip E6.
+  - The `default` thread run of `r2` is checked by hand (the sweep predates `torch_threads_set`).
+  - A manual `workflow_dispatch` from a branch is expected to be impossible before the merge (above).
 - **A cosmetic bug (reported, not re-run by me):** `serve bundle --with-index` prints a hard-coded
   `~1.1 GB` before it copies (`INDEX_SIZE` in `bundle.py`) and then a computed size afterwards
   (`stats["index_bytes"] / 1e9`), which was reported as `0.00 GB` on a small fixture index. The two lines look
@@ -1550,8 +1588,9 @@ None of them writes evidence, gate files or the manifest.
    uv run paperpilot release gate --release r2 --base-ref main; echo "exit $?"
    uv run paperpilot release gate --all --base-ref main; echo "exit $?"
    ```
-   Do **not** add `--write`. Run it on the branch, before the merge: on `main` after the merge,
-   `--base-ref main` resolves to HEAD, so use `--base-ref HEAD^1` there (what CI does on a push).
+   Do **not** add `--write`. As written, `--base-ref main` suits the branch before the merge. On `main`
+   after the merge an explicit `--base-ref main` resolves to HEAD (E5 `missing`), so there drop the flag
+   (the default base then falls back to `HEAD^1`, as CI does on a push) or pass `--base-ref HEAD^1`.
    Expected from reading the code (I have not run it): the first prints the baseline `r1`; the second
    prints each check for `r2` and exits 1 (verdict `fail`); the third exits 0 because only a fail or
    incomplete *production* verdict fails `--all` and the committed gate files equal the recomputation.
