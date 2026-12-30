@@ -415,6 +415,11 @@
               }
             ],
             "title": "Torch Threads"
+          },
+          "torch_threads_set": {
+            "default": false,
+            "title": "Torch Threads Set",
+            "type": "boolean"
           }
         },
         "required": [

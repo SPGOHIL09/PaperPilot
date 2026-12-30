@@ -147,8 +147,9 @@ def test_compose_threads_default_is_the_t0_choice_and_release_file_has_none(
     compose: dict[str, Any],
 ) -> None:
     env = compose["services"]["api"]["environment"]
-    # T0 (metrics/release/r2/diag-threads.json) chose 8; a shell variable still overrides it.
-    assert env["PAPERPILOT_SERVE_TORCH_THREADS"] == "${PAPERPILOT_SERVE_TORCH_THREADS:-8}"
+    # T0 (metrics/release/r2/diag-threads.json) chose 8; a shell variable still overrides it,
+    # and an empty one (`-`, not `:-`) keeps torch's default, as .env.example says.
+    assert env["PAPERPILOT_SERVE_TORCH_THREADS"] == "${PAPERPILOT_SERVE_TORCH_THREADS-8}"
     assert "PAPERPILOT_RELEASE_FILE" in env and env["PAPERPILOT_RELEASE_FILE"] is None
 
 

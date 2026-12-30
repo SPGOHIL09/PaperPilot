@@ -10,7 +10,8 @@
   against a service started with that `PAPERPILOT_SERVE_TORCH_THREADS`), and the four files
   are assembled into `{"sweep": {"default" | "2" | "4" | "8": {"threads", "latency_ms", ...}}}`.
   The thread count is the one the service reported in `/v1/models` (`torch_threads`); a
-  numbered setting must report that number. The choice itself is the gate's (`check_t0`).
+  numbered setting must report that number, and `default` must report `torch_threads_set`
+  false. The choice itself is the gate's (`check_t0`).
 
 Both files record the Part 8 protocol commit; each bench run inside keeps the Part 7 fields of
 the bench tool (its L1-L5 statuses refer to the Part 7 protocol).
@@ -160,6 +161,16 @@ def _sweep_entry(setting: str, path: Path) -> dict[str, Any]:
         raise ValueError(f"{path}: T0 needs one concurrency-1 level, got {run.get('concurrency')}")
     served = run.get("served") or {}
     threads = served.get("torch_threads")
+    # The default entry must come from a service that reported the thread count as not set
+    # (`torch_threads_set` false in /v1/models), not one started with the compose default.
+    # Only this writer requires it: the committed r2 sweep predates the field, so the gate's
+    # `check_t0` does not, and must keep accepting files without it.
+    if setting == "default" and served.get("torch_threads_set") is not False:
+        raise ValueError(
+            f"{path}: the default setting needs a service reporting torch_threads_set=false, "
+            f"got {served.get('torch_threads_set')!r}: start it with "
+            "PAPERPILOT_SERVE_TORCH_THREADS= (empty)"
+        )
     if setting != "default" and threads != int(setting):
         raise ValueError(
             f"{path}: the service reported torch_threads={threads!r}, the setting is {setting}: "

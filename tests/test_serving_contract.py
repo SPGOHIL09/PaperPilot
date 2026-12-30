@@ -67,3 +67,12 @@ def test_api_key_scheme_only_on_keyed_endpoints() -> None:
 def test_stream_is_event_stream() -> None:
     responses = _schema()["paths"]["/v1/ask/stream"]["post"]["responses"]
     assert "text/event-stream" in responses["200"]["content"]
+
+
+def test_models_report_whether_torch_threads_were_set() -> None:
+    props = _schema()["components"]["schemas"]["ModelsResponse"]["properties"]
+    assert props["torch_threads_set"] == {
+        "default": False,
+        "title": "Torch Threads Set",
+        "type": "boolean",
+    }

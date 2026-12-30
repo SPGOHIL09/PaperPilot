@@ -67,7 +67,12 @@ jobs:
           case "$EVENT_NAME" in
             pull_request) base=$PR_BASE_SHA ;;
             push) base=$PUSH_BEFORE ;;
-            *) base= ;;
+            *)
+              # workflow_dispatch: everything the ref adds to main; no merge base fails closed.
+              # On main itself the merge base is HEAD: compare with HEAD^1, as a push does.
+              base=$(git merge-base HEAD origin/main) || { echo "no merge base with origin/main" >&2; exit 1; }
+              if [ "$base" = "$(git rev-parse HEAD)" ]; then base=$(git rev-parse HEAD^1); fi
+              ;;
           esac
           if [ -z "$base" ] || [ "$base" = "$zero" ]; then
             base=$(git rev-parse HEAD^1)

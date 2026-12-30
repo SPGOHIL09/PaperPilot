@@ -66,7 +66,9 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     return s
 
 
-def release_models(settings: Settings, threads: int | None = 4) -> dict[str, Any]:
+def release_models(
+    settings: Settings, threads: int | None = 4, threads_set: bool = True
+) -> dict[str, Any]:
     """`/v1/models` of the release config in a container: CPU, Qdrant server, ft-minilm."""
     body = models_body(settings, qdrant="server", device="cpu", reranker=True)
     body["retriever"]["model_digest"] = "BAAI/bge-small-en-v1.5@unpinned"
@@ -74,6 +76,7 @@ def release_models(settings: Settings, threads: int | None = 4) -> dict[str, Any
     body["reranker"]["digest"] = D
     body["reranker"]["candidates"] = 50
     body["torch_threads"] = threads
+    body["torch_threads_set"] = threads_set
     body["release"] = {"id": "r1", "file_sha256": "e" * 64, "overrides": ["reranker"]}
     return body
 
@@ -127,6 +130,7 @@ def test_bench_offset_sends_the_t0_questions_and_records_load(settings: Settings
     assert run["load_average"] == run["load_average_end"] == [1.5, 1.25, 1.0]
     assert stats["load_average"] == [1.5, 1.25, 1.0] and stats["measured_at"] == run["measured_at"]
     assert run["served"]["torch_threads"] == 4 and run["served"]["release"]["id"] == "r1"
+    assert run["served"]["torch_threads_set"] is True  # recorded for T0's default entry
 
 
 def test_bench_offset_zero_keeps_the_part7_text(settings: Settings) -> None:
@@ -331,7 +335,9 @@ def t0_benches(settings: Settings, tmp: Path, **over: Any) -> dict[str, Path]:
         bench.run_bench(
             settings, "http://api", "search", concurrency=[1], profile="docker-cpu-threads",
             out=out, log_mlflow=False, clock=step_clock(seconds),
-            transport=httpx.MockTransport(FakeAPI(release_models(settings, threads))), **kwargs,
+            transport=httpx.MockTransport(
+                FakeAPI(release_models(settings, threads, threads_set=setting != "default"))
+            ), **kwargs,
         )  # fmt: skip
         files[setting] = out
     return files
@@ -349,6 +355,31 @@ def test_assembled_sweep_is_read_by_t0(settings: Settings, tmp_path: Path) -> No
     assert sweep["2"]["source_sha256"] and sweep["2"]["load_average"] == [1.5, 1.25, 1.0]
     t0 = rules.check_t0(as_doc(out))
     assert (t0.status, t0.value) == ("pass", "4")  # 930 within 5% of 900, fewer threads
+
+
+@pytest.mark.parametrize("reported", [True, None])
+def test_sweep_default_must_report_threads_not_set(
+    settings: Settings, tmp_path: Path, reported: bool | None
+) -> None:
+    files = t0_benches(settings, tmp_path)
+
+    def report(data: dict[str, Any]) -> None:
+        search_run(data)["served"]["torch_threads_set"] = reported
+
+    rewrite(files["default"], report)
+    with pytest.raises(ValueError, match="torch_threads_set=false, got " + repr(reported)):
+        evidence.assemble_sweep(settings, files)
+
+
+def test_t0_accepts_a_sweep_without_torch_threads_set(settings: Settings, tmp_path: Path) -> None:
+    """The committed r2 sweep predates `torch_threads_set`: the gate must not require it."""
+    stats = evidence.assemble_sweep(settings, t0_benches(settings, tmp_path))
+    for served in (stats["served"], *(e["served"] for e in stats["sweep"].values())):
+        served.pop("torch_threads_set", None)
+    out = tmp_path / "diag-threads.json"
+    out.write_text(json.dumps(stats))
+    t0 = rules.check_t0(as_doc(out))
+    assert (t0.status, t0.value) == ("pass", "4")
 
 
 def test_sweep_refuses_a_wrong_thread_count(settings: Settings, tmp_path: Path) -> None:

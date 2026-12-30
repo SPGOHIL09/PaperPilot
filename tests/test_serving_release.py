@@ -222,20 +222,21 @@ def test_release_embedder_digest_mismatch_refused(
 def test_thread_cap_applied_before_loading(env: dict[str, Any]) -> None:
     info = load(env["settings"], serve_torch_threads=4).models()
     assert env["torch"].calls == [4]
-    assert info.torch_threads == 4
+    assert info.torch_threads == 4 and info.torch_threads_set
 
 
 def test_no_thread_cap_keeps_the_torch_default(env: dict[str, Any]) -> None:
     info = load(env["settings"]).models()
     assert env["torch"].calls == []
-    assert info.torch_threads == 8
+    assert info.torch_threads == 8 and not info.torch_threads_set
 
 
 def test_without_torch_threads_are_null(
     env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(loader, "_import_torch", lambda: None)
-    assert load(env["settings"], serve_torch_threads=2).models().torch_threads is None
+    info = load(env["settings"], serve_torch_threads=2).models()
+    assert info.torch_threads is None and not info.torch_threads_set  # ignored without torch
 
 
 def test_import_torch_without_the_ml_extra(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,7 +256,7 @@ def test_models_and_responses_carry_the_release(env: dict[str, Any], tmp_path: P
     c = TestClient(create_app(settings, service))
     body = c.get("/v1/models").json()
     assert body["release"]["id"] == "r2" and body["release"]["overrides"] == []
-    assert body["torch_threads"] == 8
+    assert body["torch_threads"] == 8 and body["torch_threads_set"] is False
     search = c.post("/v1/search", json={"query": "LoRA"}).json()
     assert search["models"]["release_id"] == "r2"
     (record,) = [
@@ -273,6 +274,7 @@ def test_without_release_the_ids_are_null(tmp_path: Path) -> None:
     c = TestClient(create_app(settings, make_service(settings)))
     body = c.get("/v1/models").json()
     assert body["release"] is None and body["torch_threads"] is None
+    assert body["torch_threads_set"] is False
     assert c.post("/v1/search", json={"query": "LoRA"}).json()["models"]["release_id"] is None
     (path,) = (tmp_path / "logs").glob("requests-*.jsonl")
     assert json.loads(path.read_text())["release_id"] is None
