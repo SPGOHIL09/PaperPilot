@@ -152,6 +152,7 @@ def served_models(models: dict[str, Any]) -> dict[str, Any]:
         "app_git_commit": app.get("git_commit"),
         "startup_s": app.get("startup_s") or {},
         "torch_threads": models.get("torch_threads"),  # Part 8: None if not reported
+        "torch_threads_set": models.get("torch_threads_set"),  # Part 8: None if not reported
         "release": models.get("release"),  # Part 8: {id, file_sha256, overrides} or None
         "digests": {
             "embedder": retriever.get("model_digest"),

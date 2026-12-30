@@ -635,6 +635,8 @@ def load_service(settings: Settings) -> ServingService:
             search=search_info(settings, modes),
             release=rel.info,
             torch_threads=torch_threads,
+            # applied: set, and torch installed (without torch the setting is ignored)
+            torch_threads_set=None not in (torch_threads, settings.serve_torch_threads),
         )
         service = ServingService(
             settings=settings,

@@ -53,7 +53,14 @@ Reason = Annotated[str, typer.Option(help="Why (recorded in the release and the 
 
 
 def _sync(root: Path, results: list[gate_mod.GateResult], write: bool) -> list[str]:
-    """Write each result's gate files, or return those that differ from the recomputation."""
+    """Write each result's gate files, or return those that differ from the recomputation.
+    With `write`, nothing is written when E5 is missing (no base): such gate files would differ
+    from those CI computes against a base, so `dvc repro` must not leave them behind."""
+    if write:
+        e5 = next((c for r in results for c in r.checks if c.id == "E5"), None)
+        if e5 is not None and e5.status == "missing":
+            typer.echo(f"Error: E5 missing ({e5.detail}): nothing written", err=True)
+            raise typer.Exit(1)
     drift = []
     for result in results:
         if write:
@@ -114,7 +121,7 @@ def gate(
         if summary is not None:
             with summary.open("a", encoding="utf-8") as f:
                 f.write(result.summary_markdown())
-    drift = _sync(root, results, write)
+    drift = _sync(root, results, write)  # exits 1 before writing anything if E5 is missing
     orphans = gate_mod.orphan_gate_files(root, results) if all_releases else []
     for rel in drift:
         typer.echo(f"Error: {rel} differs from the recomputed gate", err=True)

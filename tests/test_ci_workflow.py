@@ -82,7 +82,12 @@ def test_gate_job(workflow: dict[str, Any]) -> None:
     base_env = _step(gate, "Base ref")["env"]
     assert "pull_request.base.sha" in base_env["PR_BASE_SHA"]
     assert "github.event.before" in base_env["PUSH_BEFORE"]
-    assert "HEAD^1" in _step(gate, "Base ref")["run"]
+    base_run = _step(gate, "Base ref")["run"]
+    assert "HEAD^1" in base_run
+    # workflow_dispatch: the merge base with origin/main, failing closed without one
+    dispatch = base_run.split("*)", 1)[1].split("esac", 1)[0]
+    assert "base=$(git merge-base HEAD origin/main) || {" in dispatch
+    assert "exit 1" in dispatch and "base= ;;" not in base_run
 
 
 def test_docker_job_keeps_c1_checks_and_runs_e2e(workflow: dict[str, Any]) -> None:

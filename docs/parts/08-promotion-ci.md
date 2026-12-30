@@ -945,3 +945,732 @@ wrong as soon as the evidence is committed, and CI would report drift. Therefore
   Amendment 2, section 7.
 - **The confirm-set runs** are produced by the `eval answers` and `eval compare-answers` commands of
   Amendment 1, section 4, unchanged, with the judge of Amendment 2, section 6.
+
+---
+
+# After the runs (written after the measurements)
+
+Everything **above this line** is frozen: the Goal, the Protocol and Amendments 1 to 3 were
+committed before the measurements they describe and are not edited. Everything **below** was written
+after the runs, from the committed evidence files and the code at the branch head. Where a sentence
+below says a number "from the gate file", the file is `metrics/release/r2/gate.json` (or the file
+it names). Where it says "from code", it was read in the source and not re-run.
+
+## The result in 30 seconds
+
+- **The first release decision is a null result: `r2` is not promoted, `r1` stays in production.**
+  `r2` = the `base` retriever plus the `ft-minilm` reranker over the top 50. The gate verdict is
+  `fail`, because one blocking, blind rule failed: **R2**, the unsupported-answer guardrail.
+- **The reranker did help on the main metric (R1 passed).** On the 339 confirm questions
+  (126 papers, never run before), strict answer correctness went from **0.4469 to 0.6268**,
+  **+0.180**, paired paper-level bootstrap 95% CI **[0.129, 0.233]**. The bar was +0.03 with a CI
+  lower bound above 0.
+- **But the guardrail failed on interval width.** The unsupported-answer rate went from 0.1272
+  to 0.142 (**+0.015**), and the upper bound of the CI of that difference is **+0.0657** against a
+  limit of **below +0.05**. The other three guardrails pass (answer length 1.03x, citation rate
+  0.996 to 1.0, p95 generation latency 1.09x).
+- **The container checks D1 (parity) and D2 (latency) were not run, so E2 (digest chain) is
+  `missing`.** R2 is blind and blocking and had already decided the verdict, so a long container
+  session (D1's duration was never measured) for a verdict that could not change was not run. Said
+  plainly: for `r2` the container behaviour is **unmeasured**.
+- **The thread sweep T0 was run (report-only):** 8 torch threads had the lowest p50 (1,155 ms)
+  against 1,913 ms for torch's default of 11. The compose default is now
+  `PAPERPILOT_SERVE_TORCH_THREADS=8`.
+- **The mechanism is the deliverable and it did its job:** it refused to promote (`r2 not promoted
+  (fail)`), wrote only the null-result gate file, and left `configs/release.json` untouched.
+
+## What was run, in which order
+
+Commits on the branch after the amendments (from the branch history):
+
+| Commit | What |
+|---|---|
+| `8c5a9fb` | Confirm-set evidence for `r2` (`metrics/release/r2/confirm_answers.json`): R1 pass, R2 fail |
+| `fa87e1d` | The `r2` gate file with verdict `fail` |
+| `6466fb8` | T0 thread sweep (`metrics/release/r2/diag-threads.json`) |
+| `64f8400` | Compose default `serve_torch_threads = 8` (its own commit, as Amendment 2 required) |
+| `f2a9d88` | The `r2` null-result gate file written by `release promote` (R2 fail, T0 recorded) |
+
+Deviation from Amendment 3, section 4 (disclosed): the amendment ordered the container measurements
+(T0, then D1 and D2) **before** the confirm runs, and the preflight step 0 checks that no confirm
+folder exists. In fact the **confirm runs happened first**, then T0, and D1 and D2 were skipped. The
+gate does not check the order of measurements, so this is not visible in the gate file; it is
+visible in the commit order above. It does not change any threshold or the verdict.
+
+## Results
+
+### The confirm set: answer quality (R0, R1)
+
+A = `r1` (base retriever, no reranker), B = `r2` (base + `ft-minilm`, top 50). Same 339 questions,
+same 126 papers, same generator (`ollama_chat/qwen2.5:7b`), same judge (`ollama_chat/llama3.1:8b`) on
+both sides, prompts `rag-v1` / `correct-v2` / `faithful-v2`, k=5, dense mode, seed 13, 10,000
+paper-level bootstrap resamples. Both runs made 339 live generation calls (nothing cached). From
+`metrics/release/r2/confirm_answers.json`:
+
+| Metric | A (`r1`) | B (`r2`) | B - A | 95% CI |
+|---|---|---|---|---|
+| **`correctness_strict`** (primary; abstentions count as 0) | 0.4469 | 0.6268 | **+0.1799** | [0.1286, 0.2331] |
+| `correctness` (the judge's score on all rows; an abstention can be judged correct) | 0.4602 | 0.6357 | +0.1755 | [0.1257, 0.2265] |
+| `abstained` | 0.3068 | 0.1563 | -0.1504 | [-0.2000, -0.1018] |
+| `token_f1` | 0.1658 | 0.2254 | +0.0596 | [0.0357, 0.0824] |
+| `faithfulness` (n = 224 answered pairs) | 0.8214 | 0.8304 | +0.0089 | [-0.0577, 0.0769] |
+
+R0 (the comparison is the claimed one) **passed**. R1 (**B - A >= +0.03**, CI lower bound > 0)
+**passed**: +0.1799 and 0.1286.
+
+One thing to read carefully: `correctness_strict` forces an abstention to 0 (see concepts 10.6), so
+part of this gain is that `r2` **answers more often** (abstentions 30.7% to 15.6%). It is not only
+better answers. Among answered questions the correctness also rose, roughly 0.645 to 0.743 (my
+arithmetic: 0.4469 / (1 - 0.3068) and 0.6268 / (1 - 0.1563), not a recorded metric). The same
+effect is what hurts R2, below.
+
+### The guardrails (R2)
+
+| Guardrail | A | B | Value | Limit | Status |
+|---|---|---|---|---|---|
+| unsupported-answer rate | 0.1272 | 0.142 | upper CI of B - A = **0.0657** | **< +0.05** | **FAIL** |
+| median answer length (words) | 29.0 | 30.0 | 1.0345x | <= 1.25x | pass |
+| citation rate among answered | 0.9957 | 1.0 | +0.0043 | drop <= 0.05 | pass |
+| p95 live generation latency (s) | 8.272 | 9.055 | 1.0947x | <= 2x | pass |
+
+The decision is made by the one shared function `paperpilot.evaluation.guardrails.guardrail_status`,
+used by both `compare-answers` and the gate (rule R2), with no tolerance, and the gate also checks that its
+answer equals the status `compare-answers` recorded. The point estimate (+0.0148) is well under 0.05;
+the **rule is on the upper end of the interval**, and the interval is too wide (see the analysis).
+
+### The whole gate for `r2`
+
+From `metrics/release/r2/gate.json` (verdict `fail`, failed `["R2"]`):
+
+| Rule | Status | Note |
+|---|---|---|
+| M1 | pass | `ft-minilm` is the eligible winner, same digest (known before the protocol) |
+| M2 | pass | final test CI lower bound 0.2619 > 0 (known before the protocol) |
+| R0 | pass | 339 questions, 126 papers, same judges |
+| R1 | pass | +0.1799, CI lower bound 0.1286 |
+| **R2** | **fail** | unsupported-answer upper bound 0.0657 >= 0.05 |
+| T0 | pass (report-only) | compose default 8 threads |
+| D1, D2 | **missing** | not run |
+| E1 | pass | schema |
+| E2 | **missing** | no digest recorded from D1 or D2 |
+| E3 | pass | evidence first committed after the protocol commit `bf66913` |
+| E4 | n/a | a proposal: the files are hashed, nothing recorded yet |
+| E5 | pass | append-only against the base |
+| E6 | pass | no test-split file changed |
+
+The verdict logic (`gate._verdict`): any blocking `fail` gives `fail`; otherwise any blocking
+`missing` gives `incomplete`; otherwise `pass`. R2 failed, so `fail`. Had R2 passed, the verdict would
+have been `incomplete` because D1, D2 and E2 are missing, and `promote` would still have refused.
+
+## Analysis of the R2 miss (ml-analyst; analysis, not a rule change)
+
+This is an analysis run **after** the verdict, on the committed evidence and the raw answers of the
+two runs. It does not change the verdict and nothing here may be used to re-score R2. The paired
+counts below were computed by the analyst from the two runs' per-question answers (not committed);
+I checked that they are consistent with the committed rates (43 / 338 = 0.1272 and 48 / 338 = 0.142)
+but did not re-derive them from the raw answers.
+
+**Paired counts.** The four cells sum to 338, one fewer than 339. By the code (`answer_eval.py`) the
+unsupported-answer metric is `None`, so the question drops out, when an answered question has no
+usable faithfulness verdict; that is the likeliest reason, I did not check which question it was.
+
+| | B unsupported | B not unsupported |
+|---|---|---|
+| **A unsupported** | 13 | 30 |
+| **A not unsupported** | 35 | 260 |
+
+- **The two systems disagree on 65 questions (30 + 35) and split almost evenly.** McNemar's test
+  on 30 against 35 gives p about 0.62: no evidence of a real difference in either direction. The
+  point estimate +0.015 is 5 questions out of 338.
+- **Why the interval is wide.** The paired difference has a standard error of about **0.026**
+  (the paper-level bootstrap; questions of one paper are not independent). The upper bound is about
+  difference + 1.96 x 0.026, so it sits near +0.05 even when the true difference is 0: **if the true
+  difference were exactly zero the rule would pass only about 48% of the time** (the analyst's
+  figure; a coin flip). With 339 questions this rule cannot reliably clear a +0.05 limit.
+- **How many questions would be enough.** At the observed +0.015, the expected upper bound is
+  0.015 + 1.96 x SE, which reaches 0.05 at SE about 0.0179; since SE scales as 1 / sqrt(n),
+  that is about 339 x (0.026 / 0.0179)^2, about **710 questions** (the analyst's script gives about
+  709; a back-of-envelope normal approximation gives about 715). Note what that means: at 710 the **expected** bound is just at the limit, so
+  the rule would still be close to a coin flip at the observed difference; more than 710 would be
+  needed to pass reliably.
+- **The mechanism is structural.** The metric (`answer_eval.py`) is 1 for an answer that was judged
+  not faithful and **0 for an abstention**, averaged over all questions. `r2` abstains much less
+  (30.7% to 15.6%). **61 questions went from abstain to answered**, and 10 of those answers were
+  judged unsupported (the analyst's counts; the net fall of the abstain rate, 0.150 x 339 = 51,
+  implies about 10 moved the other way, my arithmetic). Every extra answer is a new chance to be
+  unsupported, so the metric partly penalises answering at all. Per answered question the rate
+  **fell**: the unsupported share among answered rows went from **0.184 to 0.168** (about 43 / 234
+  and 48 / 285).
+- **The faithfulness judge is a weak ruler.** Of `r2`'s answered "unsupported" rows, the **mean
+  correctness score is 0.72** (the correctness judge scores 1, 0.5 or 0; it is a mean score, not a
+  share of fully correct answers) and **77% cite a chunk that is a labelled positive**: answers
+  that the correctness judge mostly rates correct and that cite the gold passage, yet are "not
+  faithful", suggest the judge (`llama3.1:8b`, `faithful-v2`) is often wrong there. That judge has **never been audited by hand** (Part 4 audited only the correctness
+  judge), so this is a hypothesis about a questionable label, not a measured error rate.
+- **It is a recurring pattern.** In **four of the five** end-to-end answer comparisons of a fine-tuned
+  model so far, the same guardrail failed on interval width: upper bounds **0.069** (Part 5, the
+  `qtr-hn` retriever, test, 200 questions), **0.0725** and **0.055** (Part 6, `ft-minilm`, val and
+  test) and now **0.0657** (Part 8, `ft-minilm`, confirm), with point differences near zero. The
+  fifth, Part 5's val run, passed (upper bound +0.031), and those questions had also selected the
+  winner, so it is not independent evidence. The protocol's own disclosures said a null result was a
+  real possibility and cited the two Part 6 bounds.
+- **A pooled estimate was computed, descriptively and post hoc.** Inverse-variance pooling of the three
+  `ft-minilm` comparisons (Part 6 val +0.005, upper bound 0.0725; Part 6 test -0.010, 0.055; Part 8
+  confirm +0.0148, 0.0657; the standard errors backed out of the upper bounds; Part 5 not included)
+  gives about +0.005 [-0.029, +0.040] (the analyst's figure). It is **not evidence for the gate**: it
+  was computed after seeing the failure, mixes different questions, and the rule was pre-registered
+  on one comparison. It is listed only because it shows what a bigger sample might say.
+
+**What this does not mean.**
+
+- Not "the reranker does not help": R1 is clear (+0.180, interval entirely above 0).
+- Not "the guardrail is wrong, so promote anyway": changing the rule or reading the result
+  differently after the miss is exactly what the protocol rules out. The rule stands and `r2` is
+  not promoted.
+- Not "the reranker makes answers less faithful": the data **cannot exclude** an increase as large
+  as +6.6 points, and cannot show an increase either (McNemar p about 0.62).
+
+**Follow-up (not tuning on this set):** (1) hand-audit the faithfulness judge (Part 4 did this for the
+correctness judge: it failed its bar once and was fixed); a judge that mislabels correct, well-cited
+answers makes the guardrail unreliable in either direction. (2) Then a **new pre-registered
+comparison** with a new release id on **700 or more fresh questions** and the **unchanged rule**. Where
+those questions come from is not decided: the confirm set is now spent for `r2`, the baseline and
+tune sets were used earlier, and the test split is closed to Part 8 (E6). Any such release is a
+disclosed deviation with fresh evidence and does not replace this recorded miss.
+
+## T0: the thread sweep (report-only)
+
+One container start per setting, reranked `/v1/search` at concurrency 1 on val QASPER questions
+221-320 (201-220 warm-up), release config (CPU, Qdrant server, `base` + `ft-minilm`, 50 candidates).
+From `metrics/release/r2/diag-threads.json`:
+
+| Setting | Threads reported | p50 (ms) | p95 (ms) | Host load average (1 min) at start |
+|---|---|---|---|---|
+| default (variable unset) | 11 | 1,912.9 | 4,783.2 | 11.91 |
+| 2 | 2 | 2,281.5 | 2,540.9 | 9.87 |
+| 4 | 4 | 1,249.6 | 1,393.5 | 6.95 |
+| **8** | **8** | **1,155.0** | **1,232.9** | 6.61 |
+
+**The rule (T0):** take the lowest p50 (1,155.0 ms at 8 threads); candidates within 5% of it
+(up to 1,212.7 ms) would lose to a setting with fewer threads. 4 threads (1,249.6 ms) is outside the
+band, so the choice is **8** (`choose_threads` in `rules.py`). The compose line is now
+`PAPERPILOT_SERVE_TORCH_THREADS: ${PAPERPILOT_SERVE_TORCH_THREADS-8}` (first committed as `:-8` in
+`64f8400`, then changed to `-8`, without the colon, in a later commit): **unset gives 8; set to a number
+gives that number; set but empty gives torch's own default** (one thread per core). A shell variable
+still overrides the default. `/v1/models` has an additive `torch_threads_set` boolean (true when
+`serve_torch_threads` set the count, false when torch's default is in force; from `loader.py`), the bench
+`served` block records it, and `serve assemble-sweep` now requires the `default` entry of a sweep to
+report `torch_threads_set` false. **The committed `r2` sweep predates that field**, so it records no
+`torch_threads_set`; the gate's own check (`check_t0`) is unchanged and still passes it. That the `default`
+run really had the variable unset (it was started with `env -u`) therefore stays a **by-hand check** for `r2`.
+Torch's own default inside this container was 11 threads (reported by the service; torch sizes it from the
+cores it sees in the Docker VM).
+
+**What it shows.** Too many threads is slow (11 threads: p50 1.65x the 8-thread value, p95 3.9x) and
+too few is also slow (2 threads: p50 1.98x), because a 50-pair cross-encoder is real compute, not the
+single short query of Part 7's diagnostic. This agrees in direction with Part 7's finding that one
+thread per core is slow (concepts 13.11).
+
+**Caveats (read before quoting the numbers).**
+
+- **The host was busy during the first two runs.** The load average at the start of `default` was
+  11.91 and of `2` was 9.87, against about 6.6 to 7 for `4` and `8` (recorded in the file; it is
+  the **host Mac's** load, not the container's). The `default` and `2` numbers are probably
+  inflated, as the `default` run's p95 (4.8 s) against its p50 (1.9 s) also suggests.
+- **Confounded by order.** The settings ran in a fixed order (default, 2, 4, 8) and the machine got
+  quieter through the sweep (load 11.9, 9.9, 7.0, 6.6), so a later setting had an easier machine.
+  I cannot separate "8 threads is better than 4" (1,155 against 1,250 ms, 8%) from "the machine was
+  quieter". One run per setting, no repeats. The rule was applied as pre-registered; the evidence
+  for the exact choice between 4 and 8 is weak.
+- **It is one Docker VM, and the cap is not clamped.** The VM reported 11 default threads. The code
+  calls `torch.set_num_threads(8)` with the value it is given and does not cap it at the container's
+  CPUs, so on a 2 to 4 core host 8 threads would oversubscribe. This is my reading, not a test; set the
+  variable to your core count. Note too that production `r1` has no reranker, yet it now runs with a
+  thread setting chosen on `r2`'s reranked workload.
+- **T0 is not D2.** The 8-thread p95 of 1,233 ms is one run on questions 221-320 under load. D2 (median of three
+  back-to-back p95 values against 1,500 ms on questions 21-220) was not run, so this does not show that
+  D2 would have passed.
+
+## What was not measured
+
+- **D1 (container parity) was not run.** There is no `parity-docker-cpu-release.json`: nobody has
+  compared the container's `ft-minilm` rankings with `data/rerank/val/base/ft-minilm.jsonl` on the 868
+  val QASPER questions. Part 7 compared the native process (P3: 99.88% same top-5 set).
+- **D2 (container latency) was not run.** There is no `bench-docker-cpu-release.json`. The 1,500 ms
+  bar for a reranked container search is untested.
+- **E2 (the digest chain) is therefore `missing`** in the gate file: it needs the digest the
+  service reported in D1 and D2. The reranker digest does chain through the release, the Part 6
+  selection, the final test and confirm run B (all 32ca...e009), and the chunks digest agrees across
+  confirm A and B and T0 (b1377d...); but the rule needs all its links, so it is `missing`.
+- **Why they were skipped:** R2 is blind and blocking and had failed, so the verdict was already
+  `fail`; D1 and D2 take a long container session and could not change it. The cost is real: the part
+  ships **no container evidence** for `r2`. If `r2` (or a successor) is ever tried again, D1, D2 and E2
+  must be run first for a promotion to be possible at all. The tooling that writes them (`serve parity
+  --out`, `serve bench --repeat --out`, `serve assemble-sweep`) exists and is tested on fixtures
+  (`tests/fixtures/release/`, `tests/test_serving_evidence.py`), but has produced real evidence only for T0.
+- **The CI workflow was not exercised on a real runner** by the measurements; see "Unverified until
+  the PR merges".
+
+## How promote, rollback and sync-registry work
+
+All three are under `paperpilot release` (`src/paperpilot/release/cli.py`; logic in `promote.py`
+and `registry.py`). The manifest is `configs/release.json` (schema `release-v1`, `production: r1`,
+one release `r1` = `base` retriever, no reranker, verdict `baseline`, empty `events`).
+
+**`release gate`** recomputes the verdict from the committed evidence (read-only unless `--write`):
+
+```bash
+uv run paperpilot release gate --release r2 --base-ref main   # one release or proposal; exit 1 on fail
+uv run paperpilot release gate --all --base-ref main          # what CI runs; exit 1 on drift, orphan files, or a fail / incomplete PRODUCTION verdict
+uv run paperpilot release show                                 # print the production release
+```
+
+`--base-ref` is the git ref E5 compares the manifest with (the PR base or the push's `before`). An
+**explicit** `--base-ref` that resolves to HEAD still gives E5 `missing`, because comparing a file with
+itself proves nothing: `--base-ref main` works only before the merge (on `main` after the merge, `main`
+is HEAD, so E5 is `missing`, `r1` recomputes `incomplete` and the gate files drift). **Without
+`--base-ref`** the base is the first of `origin/main`, `main` that resolves, and **if that is HEAD
+itself (`main` after a merge) the gate now uses HEAD's first parent, `HEAD^1`**, which is what CI does
+on a push (`gate._base` in `gate.py`; tested with a real git merge commit in
+`tests/test_release_gate.py`). So on `main` after the merge, plain `release gate --all` does the right
+thing, and `--base-ref HEAD^1` is the explicit way to say the same. Also: **`release gate --write`
+writes nothing and exits 1 when E5 is `missing`**, so a `dvc repro` of the `release_gate` stage with
+no usable base cannot leave drifted gate files behind. Never add `--write` while learning: it
+rewrites the gate files.
+
+**`release promote`** (from code, `promote.promote`):
+
+```bash
+uv run paperpilot release promote --id r2 --reranker ft-minilm \
+    --reason "why" --base-ref main
+```
+
+1. Refuses before writing anything if: `r2` already exists in the manifest (append-only); `r2` is not
+   a pre-registered proposal (`rules.PROPOSALS`) or the retriever and reranker differ from it; the
+   reason is empty; `metrics/release/r2/diag-threads.json` (T0) does not exist; or E5 has no base.
+2. Evaluates the gate for the proposal.
+3. **On `fail` or `incomplete`:** writes **only** `metrics/release/r2/gate.json` (the null-result record),
+   leaves the manifest untouched, prints every check and `wrote metrics/release/r2/gate.json`, then
+   `Error:` lines for each blocking check that is not `pass`, then `Error: r2 not promoted (fail)`, and
+   exits 1. This is what happened.
+   (The printed lines are reconstructed from the code; the terminal output was shown to you when you ran it.)
+4. **On `pass`:** appends release `r2` (with the digests, the registry reference of the Part 6
+   registered version, the evidence file hashes and the protocol commit), moves `production`, appends
+   a `promote` event, **re-gates the new manifest in memory** (it must still pass or nothing is
+   written), then writes the gate files and, last, the manifest, each atomically (temp file plus
+   `os.replace`). An interruption can leave new gate files (CI reports drift) but never a moved
+   `production` without its gate files.
+
+**No event is written for a refusal.** The manifest's `events` list records promotions and
+rollbacks only. A refused promotion changes nothing in it, so "we tried and the gate said no" is
+recorded in the `r2` gate file and **in this document**, not in the manifest.
+
+**`release rollback`** (from code, `promote.rollback`):
+
+```bash
+# illustrative: today production is already r1, so this is refused ("r1 is already production")
+uv run paperpilot release rollback --to r1 --reason "why" --base-ref main
+```
+
+Moves `production` to an existing release and appends a `rollback` event, but only if the target
+recomputes to `baseline` or `pass` as production of the **new** manifest. **There is no force flag.**
+The way out of a bad production is always a rollback to the baseline (`r1`), which needs no
+evidence. It writes the target's gate files, then the manifest. Rollback has only been exercised in
+unit tests (`tests/test_release_promote.py`, including a promote then rollback round trip);
+nothing has been promoted for real, so no real rollback has happened.
+
+**`release sync-registry`** (from code, `registry.sync_registry`): mirrors the committed production
+release onto MLflow, one way (manifest to registry, never back).
+
+```bash
+uv run paperpilot release sync-registry --base-ref main
+```
+
+It refuses unless `configs/release.json` is committed, `metrics/release_gate.json` is valid JSON (a
+corrupt file is a clean `RegistryError`, not a traceback) and byte-equal to
+the gate recomputed now (verdict `baseline` or `pass`), the registry version exists and its
+`model_digest` tag equals the release's digest. Everything is checked before anything is changed. It
+then sets the alias `production` on the registered versions the release names (`paperpilot-embedder`,
+`paperpilot-reranker`), removes the alias where the component is a baseline (no version), tags the
+version with `release_id` and `released_at`, and logs a run in the MLflow experiment `release`. With
+production `r1` (all baseline) it would remove any `production` alias and log a run. It is tested
+with a fake client and an MLflow adapter test; I did not see evidence of a run against the real
+registry in this part.
+
+**How serving reads the release** (`release/runtime.py`, `serving/loader.py`):
+
+- **Precedence, highest first:** an explicit `PAPERPILOT_RETRIEVER` / `PAPERPILOT_RERANKER`
+  (the field is in the settings' `model_fields_set`), then the `production` entry of the release file,
+  then the `Settings` defaults (`base` / `none`).
+- **`/v1/models` has a `release` block** `{id, file_sha256, overrides}` and `torch_threads`; every
+  response's `models.release_id` is the production release id; the request log (`requestlog.py`)
+  records `release_id`. A model that is an env override of the release is labelled `candidate`. The T0
+  runs show this: `release.id` is `r1`, `overrides` is `["reranker"]`, the reranker label is
+  `candidate`, because `r2` was served by setting `PAPERPILOT_RERANKER=ft-minilm` on top of
+  production `r1`.
+- **The release digest becomes the expected digest:** when the served model is the release's and
+  the release digest is a sha256 (the reranker's), strict startup refuses weights that differ. The
+  `base` retriever's "digest" is a hub id, not a sha256, so no retriever weight check is added
+  (disclosed: the retriever weights are unpinned).
+- **Which release file:** the bundle's `release.json` when serving from a bundle, unless
+  `PAPERPILOT_RELEASE_FILE` is set. If the bundle's file differs from the image's baked
+  `/app/configs/release.json`, strict startup refuses.
+- **`serve_torch_threads`** (Settings, optional, at least 1) caps torch's threads before any model
+  loads; `/v1/models` reports the effective count.
+
+## CI and the publish pipeline
+
+`.github/workflows/ci.yml` has four jobs; permissions default to `contents: read`.
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `check` | PR, push to `main`, manual | `uv sync --locked`, ruff (lint and format check), mypy, pytest. Unit tests need no network or GPU. |
+| `gate` | PR, push to `main`, manual | Full-history checkout (`fetch-depth: 0`; the gate refuses a shallow clone). Works out a base ref (the PR base, the push's `before`, or for a manual run the merge base with `origin/main`, `HEAD^1` when that is HEAD, i.e. a dispatch from `main`, failing closed when there is no merge base), then `release gate --all --base-ref ... --summary`: recomputes every release and proposal from the committed evidence and fails on a fail or incomplete production verdict, a committed gate file that differs from the recomputation, or a gate file that belongs to no release. It re-measures nothing. |
+| `docker` | PR, push to `main`, manual | Builds the amd64 image; C1 (<= 2.0 GB measured with `du`, non-root uid 10001); imports; compose config and an empty-bundle smoke (`/health` 200 within 15 s, `/ready` 503); then `docker/ci-e2e.sh` (C3). |
+| `publish` | push to `main`, or a manual run | `needs` check, gate, docker. See below. |
+
+**The end-to-end script** (`docker/ci-e2e.sh`) builds a fixture bundle from 8 synthetic papers with
+public stand-in models (`bge-small`, `ms-minilm`) and a mock LLM, starts the compose stack with a
+Qdrant server, seeds it, starts the API strict and checks `/ready`, `/v1/models` (release,
+labels, digest, thread count), a search and `serve smoke` (a streamed cited mock answer) and the
+non-root user. Then it restarts the API with a release whose **reranker digest is wrong** and checks the
+service never becomes ready, names the digest in its logs and exits non-zero. It proves the plumbing
+and the refusal, not the promoted weights, retrieval quality, a real LLM or latency.
+
+**Publish order (Amendment 3, section 2c; from the workflow):**
+
+1. Build the amd64 image and **push it by digest only**: `push-by-digest=true`, **no tag**, with
+   provenance and SBOM attestations. The image exists only as `repo@sha256:...`.
+2. Pull it **by that digest** and run the e2e script on `repo@digest`.
+3. Only after the e2e passed, add the tag `sha-<short>` (`docker buildx imagetools create`).
+4. Add `:main` **only on a push to `main`**, and only if `git ls-remote origin refs/heads/main` still
+   equals the commit being published (a newer push owns `:main`). A manual run from another branch
+   gets the `sha-` tag only and never moves `:main`.
+
+Note the precise wording: the image is published **on push to `main`**; a manual `workflow_dispatch`
+can also run `publish` (any branch) but then only pushes the `sha-` tag. The third-party actions in
+`publish` are pinned by commit SHA; only `publish` has `packages: write`; the only credential is
+the built-in `GITHUB_TOKEN`. A running `main` run is never cancelled (`concurrency` with `cancel-in-progress` off for `main`), but
+a queued one is replaced by a newer push (GitHub keeps one pending run per group), and the `ls-remote`
+guard keeps `:main` from moving backwards.
+
+**Merge with a merge commit only.** Squash and rebase merges create new commit SHAs, which rewrites the
+protocol commit and the evidence commits. E3 ("evidence committed after the protocol commit, which is
+an ancestor of HEAD") and the drift check would then break. Said plainly: **a squash or rebase merge
+permanently breaks the gate on `main`** (E3 and all three committed gate files). My reading is that no
+later commit repairs it, because the protocol commit it depends on is no longer in the history. The
+reviewer reproduced the break in a throwaway clone; I did not run it. In the GitHub merge dialog choose "Create a merge commit".
+
+**Enforcement lives in the `publish` job.** The repository is private and the GitHub plan is
+unconfirmed (assumed Free). GitHub's branch protection and required status checks on private
+repositories are plan-dependent, so a person with write access could still merge a PR whose `gate`
+failed. What they cannot do through this workflow is get a `:main` image out of it: `publish` runs
+only if `check`, `gate` and `docker` passed in the same workflow run.
+
+### Unverified until the PR merges
+
+The workflow has never run on a real runner. These are checked only by reading the workflow and by
+running the e2e script locally:
+
+- pushing **by digest** to GHCR and pulling it back;
+- running the e2e **by digest** on the pushed image;
+- the `sha-<short>` tag, then the `:main` retag and the `ls-remote` guard;
+- that the package is **private** and **linked** to the repository;
+- that **attestations** (provenance, SBOM) survive the retag;
+- the **Hugging Face retry path** in the e2e bundle build (only the success path was exercised);
+- that a manual `workflow_dispatch` can be started from a branch before the file is on `main`. The
+  expectation (not a verified fact) is that it **cannot**: GitHub offers a manual run only for a workflow
+  file whose `workflow_dispatch` trigger exists on the default branch, so a manual publish from a branch
+  is impossible before the merge.
+
+## Disclosures
+
+- **A null result, accepted in advance.** The protocol's outcome rule called it a successful result
+  of the part; `r1` stays; the miss is recorded and not tuned away.
+- **Order deviation:** the confirm runs ran **before** the container measurements, against
+  Amendment 3's step order. Disclosed above; no rule or threshold depends on it.
+- **D1, D2 skipped; E2 missing.** See "What was not measured".
+- **No event for a refusal.** The manifest cannot say "r2 was tried"; this document and
+  `metrics/release/r2/gate.json` do.
+- **T0 is confounded** by host load and order (above), and it is one Docker VM.
+- **One-off items from Amendment 3, "Remaining gaps"** still stand: the workflow never ran on a real
+  runner; the e2e HF retry path was exercised on success only; GHCR linking and visibility are
+  unverified; the measured container is the Mac's native-architecture image, not CI's amd64 one; that
+  the `default` thread setting really had the variable unset is a hand check; the recorded settings are as
+  the tooling wrote them, not independently audited; the retriever weights are not pinned (E2 shows the
+  same retriever **name**, not the same weights).
+- **The faithfulness judge has never been audited**, and R2 depends on it. The analysis above
+  suggests it mislabels some correct, well-cited answers; that is a hypothesis.
+- **The confirm runs append to the DVC-tracked `data/rag/llm_cache`**, which needs `dvc commit` and
+  `dvc push` (protocol disclosure). I did not check whether that was done.
+- **Merge-commit-only is a requirement you must remember at merge time**; nothing enforces it, and
+  a squash or rebase merge permanently breaks the gate on `main` (see "CI and the publish pipeline").
+- **Branch enforcement is weak on a Free plan**; the real check is in `publish`.
+- **The `release_gate` DVC stage** (`dvc.yaml`) now lists the two `r2` evidence files individually
+  (`confirm_answers.json` and `diag-threads.json`; not the directory, which also holds the stage's own
+  `r2/gate.json` output). The D1 and D2 files are not listed because they were never measured. The
+  stage runs `release gate --all --write`, which writes nothing and exits 1 when E5 is `missing`.
+- **Known gaps, not fixed** (found in review and in the later commits):
+  - `torch.set_num_threads(8)` is not capped at the container's CPUs: a 2 to 4 core host would
+    oversubscribe, and `r1` (no reranker) now runs with a setting chosen on `r2`'s reranked workload.
+  - If `PAPERPILOT_PROTOCOL_COMMIT` is set, Part 8 evidence would be stamped with another part's label
+    (for example Part 5's). That is a recorded label only; E3 uses git, not the field.
+  - `publish` does not check that the tag points at `$DIGEST` after `imagetools create`.
+  - A later re-chunk rewrites the labels in `data/eval/test.jsonl` through the `eval_label` stage, which
+    would trip E6.
+  - The `default` thread run of `r2` is checked by hand (the sweep predates `torch_threads_set`).
+  - A manual `workflow_dispatch` from a branch is expected to be impossible before the merge (above).
+- **A cosmetic bug (reported, not re-run by me):** `serve bundle --with-index` prints a hard-coded
+  `~1.1 GB` before it copies (`INDEX_SIZE` in `bundle.py`) and then a computed size afterwards
+  (`stats["index_bytes"] / 1e9`), which was reported as `0.00 GB` on a small fixture index. The two lines look
+  contradictory; the bundle itself is not affected.
+- **Deferred:** the L3 time-to-first-token miss, a hosted LLM, bundle signing and Qdrant snapshots to
+  Part 9; drift monitoring and stage-1 logging to Part 10.
+
+## Design decisions and rejected alternatives
+
+| Decision | Why | Rejected |
+|---|---|---|
+| The release manifest `configs/release.json` in git is the source of truth; MLflow is a view rebuilt by `sync-registry` | A promotion is a reviewable diff; CI can recompute it; the registry state lives outside git and cannot be diffed | MLflow alias as the authority (not in the PR, not recomputable in CI, no history in git) |
+| Thresholds are constants in `rules.py`, not `Settings` or CLI flags | A config change or a flag cannot move the goalposts after seeing a result | `PAPERPILOT_*` thresholds; a `--min-delta` option |
+| Pre-registered protocol, amendments only **add** | The record shows what was decided before the numbers existed, and what changed afterwards | Editing the protocol text |
+| CI recomputes the **verdict** from committed evidence and re-measures nothing | CI has no Ollama, no MPS and no GPU, and LLM answers are not bit-reproducible; recomputing a decision is cheap and deterministic | Re-running the evals in CI |
+| Fail closed (NaN, missing, wrong type, digest mismatch, a base equal to HEAD all fail or are `missing`) | A gate that passes when unsure is not a gate (Amendment 1 found one that failed open on NaN) | Treating unknown as pass; tolerances on recorded numbers |
+| Evidence integrity: sha256 per file (E4), first committed after the protocol commit (E3), releases and events append-only against `main` (E5), no test-split change (E6) | The numbers cannot be quietly replaced or the history rewritten | Trusting the working tree |
+| `promote` on a miss writes only the null-result gate file; no manifest change | A failed attempt must not change production, and must leave a record | Writing an event or a failed release into the manifest |
+| Rollback is gated and has no force flag; the escape hatch is the baseline | The emergency path must not be a way round the rules | A `--force` option |
+| Env override > release > Settings defaults | You can still try a candidate (labelled `candidate`) without touching the release; `Settings` defaults stay `base` / `none` for the no-manifest offline case | Release above env (a candidate could not be tried); defaults taken from the release only |
+| Publish by digest first, tag after the e2e, `:main` last and only if `main` has not moved | The image that was tested is the image that is tagged; a failed e2e leaves no tag at all | Tagging on push and testing after; `:latest` |
+| Merge commits only | Keeps the protocol and evidence SHAs intact | Squash or rebase merges |
+| Enforcement inside the `publish` job | The GitHub plan is unconfirmed, so branch protection might not exist | Relying on required status checks |
+| T0 is report-only, with a tie rule that favours fewer threads | It sets a default; it is not a quality claim | Making it a pass/fail gate |
+| Skip D1 and D2 once R2 had failed | They cannot change a `fail` verdict and cost a long container session | Running everything for completeness |
+
+## Concepts used in this part
+
+Each has a subsection in [concepts.md](../concepts.md#14-cicd-and-model-promotion): the release manifest
+as the source of truth (14.1); the pre-registered gate and why blind rules (14.2); evidence integrity
+(14.3); fail closed (14.4); null results are results (14.5); publishing images by digest and
+immutable tags (14.6); rollback (14.7); thread tuning and container latency (14.8). It also reuses
+the pre-registered protocol (10.9), guardrail metrics (10.10), the paired paper-level bootstrap and
+ship rule (10.3, 11.6), registry aliases (12.5), startup guards (13.7), container images (13.8),
+config-selected models and digests (13.10) and benchmarking honestly (13.11).
+
+Three short explanations to have ready:
+
+- **"Blind" and "blocking".** A rule is *blind* if its outcome was not known when it was written;
+  *blocking* if a miss stops promotion. M1 and M2 were known to pass (so the gate marks them
+  `known_before_protocol`); R0 to R2, D1, D2 were blind. The point is that the strongest evidence
+  is the rules you could have failed.
+- **Why the CI `gate` job does not re-run the evals.** It re-runs the *decision* on the recorded
+  numbers and checks they are unmodified (sha256, first committed after the protocol, append-only).
+  It cannot tell that a number is true; it can tell that the rules were applied correctly to
+  committed files.
+- **Why a wide interval fails the rule.** The rule asks for the *upper end* of the interval to be below
+  +0.05. With 339 questions the interval is about +/- 0.05 wide on this metric, so even a true
+  difference of zero leaves the upper end around +0.05. The rule is a test of "is the harm small and
+  well measured", and this sample could not measure it well enough.
+
+## How to explain it in an interview
+
+**30-second pitch.** "In Part 8 I built the release process: a manifest in git is the source of
+truth for what runs in production, and a candidate is promoted only if a pre-registered rule set
+passes. CI recomputes the verdict from committed evidence and refuses to publish an image otherwise;
+images are pushed by digest, end-to-end tested, and only then tagged. The first decision was a null
+result, which I'd planned for. My candidate, a fine-tuned reranker, raised strict answer
+correctness by 0.18 with a confidence interval entirely above zero, but it failed one guardrail:
+the unsupported-answer rate's interval ran up to +6.6 points against a 5-point limit. I didn't relax
+the rule. The gate refused, wrote the null result, and the old release stays. An analysis showed the
+sample was too small for that rule (a coin flip even at zero true difference) and that the
+faithfulness judge, which was never audited, probably mislabels some good answers. The next step is
+to audit the judge and re-run on 700+ fresh questions, as a new release."
+
+**Likely questions.**
+
+- *Walk me through a release.* Evidence is committed under `metrics/release/<id>/`; `release gate`
+  recomputes the verdict (rules M, R, D, E); `release promote` re-checks, and only on pass appends the release, moves
+  `production`, records an event and writes gate files before the manifest; CI's `gate` job
+  recomputes it again and fails on any difference; the `publish` job tags the image only after tests
+  on the pushed digest.
+- *Your candidate failed. Why call that a success?* The goal of the part was a process that makes the
+  right call, including "no". Pre-registration said in advance that a null result is a successful
+  outcome. The alternative, loosening the guardrail after seeing 0.0657, would have made every
+  future gate meaningless.
+- *Did the reranker help?* On the main metric, yes: +0.180 [0.129, 0.233] on 339 fresh questions, and
+  abstentions fell from 31% to 16%. What the data can't show is that it does not increase unsupported answers by more than 5 points:
+  the upper bound is 6.6. Part of the gain is answering more often, because strict correctness counts an abstention as wrong.
+- *Is your guardrail badly designed?* It has a real weakness I can name: the metric counts abstentions
+  as zero, so a system that answers more is penalised, and it relies on an unaudited LLM judge. That is
+  a reason to audit the judge and to re-run with a larger sample, not a reason to change the rule after the
+  fact. Per answered question, the unsupported share actually fell (0.184 to 0.168).
+- *What does McNemar tell you?* Of 65 questions where the two systems disagree on "unsupported", 30
+  went one way and 35 the other (p about 0.62): no evidence of a difference. The interval is wide
+  because the sample is small, not because the effect is large.
+- *How many questions would you need?* About 710 for the expected upper bound to reach the limit at
+  the observed +0.015, i.e. still roughly a coin flip, so more than that to pass reliably. I'd put a
+  power calculation in the protocol next time.
+- *What does CI actually check?* The plumbing and the decision: lint, types, tests; that the committed
+  gate files equal a fresh recomputation; that the image builds, is under 2.0 GB, is non-root, and
+  passes an e2e that includes refusing a wrong weights digest. It cannot check that a committed number is true.
+- *What stops a bad model reaching production?* Two things: the gate (a blocking rule fails, so
+  `promote` writes nothing) and the startup guard (`serve_strict` refuses weights whose digest is not
+  the release's).
+- *Why publish by digest?* A tag can be moved; a digest names exact bytes. The image is pushed with
+  no tag, tested at `repo@digest`, and only then tagged. If the test fails there is no tag to
+  mistake for good. A retag does not rebuild.
+- *Why merge commits only?* Evidence is checked against the protocol commit by git ancestry. Squash
+  and rebase merges rewrite SHAs and the check would break.
+- *What have you not verified?* D1 and D2 for the container, the whole publish path on a real runner,
+  GHCR privacy and linking, a real rollback and a real `sync-registry`. I'd say that up front.
+- *What did the thread sweep show?* 8 threads had the lowest p50 (1,155 ms) against 1,913 ms for torch's
+  default of 11. But the host was busier during the first two runs and the load fell through the
+  sweep, so the 4 against 8 comparison (8%) is confounded; I'd re-run with the order shuffled and a quiet
+  machine.
+- *What would you do differently?* Put a power calculation in the protocol (Parts 5 and 6 had already
+  shown the guardrail's bound near 0.05); audit the faithfulness judge before pre-registering a rule
+  that depends on it; run the container measurements in the planned order; keep the order of the measurement steps
+  as protocol text.
+
+**Process lessons.** A rule you can fail is worth more than one you cannot. Write the rule, then the
+code, then the evidence, in that order, and make the order checkable (E3). Fail closed. Keep the
+miss and explain it; do not tune it away. Say what you did not measure.
+
+## Go deeper: read, then try it
+
+### Read
+- Pre-registration and forking paths: Center for Open Science,
+  [Preregistration](https://www.cos.io/initiatives/prereg); Gelman and Loken,
+  [The garden of forking paths](https://sites.stat.columbia.edu/gelman/research/unpublished/forking.pdf)
+  (PDF; why choosing the analysis after seeing the data inflates the evidence);
+  Ioannidis, [Why Most Published Research Findings Are False](https://journals.plos.org/plosmedicine/article?id=10.1371/journal.pmed.0020124).
+- Power and paired tests: Wikipedia, [Power of a test](https://en.wikipedia.org/wiki/Power_of_a_test);
+  [McNemar's test](https://en.wikipedia.org/wiki/McNemar%27s_test).
+- Delivery pipelines: Martin Fowler, [Continuous Delivery](https://martinfowler.com/bliki/ContinuousDelivery.html)
+  and [Deployment Pipeline](https://martinfowler.com/bliki/DeploymentPipeline.html); Google SRE book,
+  [Release Engineering](https://sre.google/sre-book/release-engineering/) and the workbook's
+  [Canarying Releases](https://sre.google/workbook/canarying-releases/) (a progressive rollout is what
+  this project does not do).
+- Fail closed: OWASP, [Fail securely](https://community.owasp.org/Fail_securely).
+- Images and digests: the OCI image spec,
+  [descriptors and digests](https://github.com/opencontainers/image-spec/blob/main/descriptor.md);
+  Docker, [pin base image versions](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions),
+  the [image exporter](https://docs.docker.com/build/exporters/image-registry/) (`push-by-digest`),
+  [`buildx imagetools create`](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/)
+  and [build attestations](https://docs.docker.com/build/metadata/attestations/) (SBOM, provenance).
+- GitHub: [security hardening for Actions](https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions)
+  (pin third-party actions to a commit SHA), [`GITHUB_TOKEN`](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication),
+  [workflow `permissions`](https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#permissions),
+  [concurrency](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/control-the-concurrency-of-workflows-and-jobs),
+  [merge methods](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github),
+  [protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches),
+  [GitHub's plans](https://docs.github.com/en/get-started/learning-about-github/githubs-plans) and the
+  [Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+- Threads: PyTorch, [Performance Tuning Guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html)
+  ("Utilize OpenMP").
+- ML-specific: Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+  (rule 9: detect problems before exporting models).
+
+### Book
+Jez Humble and David Farley, *Continuous Delivery*, ch. 5 (the deployment pipeline) and ch. 10
+(deploying and releasing applications); Chip Huyen, *Designing Machine Learning Systems*, ch. 9
+(continual learning and test in production) and ch. 10 (MLOps infrastructure); Chip Huyen,
+*AI Engineering*, ch. 3 and 4 (evaluation); Kohavi, Tang and Xu, *Trustworthy Online Controlled
+Experiments*, ch. 7 (metrics, including guardrails) and ch. 17 (the statistics, including power).
+(Chapter numbers for the two newly cited books are from memory of the tables of contents; check them.)
+
+### Try it
+Save the snippets as scripts in the git-ignored `playground/` and run them from the repository root.
+None of them writes evidence, gate files or the manifest.
+
+1. **Read the gate without changing it (5 min).**
+   ```bash
+   uv run paperpilot release show
+   uv run paperpilot release gate --release r2 --base-ref main; echo "exit $?"
+   uv run paperpilot release gate --all --base-ref main; echo "exit $?"
+   ```
+   Do **not** add `--write`. As written, `--base-ref main` suits the branch before the merge. On `main`
+   after the merge an explicit `--base-ref main` resolves to HEAD (E5 `missing`), so there drop the flag
+   (the default base then falls back to `HEAD^1`, as CI does on a push) or pass `--base-ref HEAD^1`.
+   Expected from reading the code (I have not run it): the first prints the baseline `r1`; the second
+   prints each check for `r2` and exits 1 (verdict `fail`); the third exits 0 because only a fail or
+   incomplete *production* verdict fails `--all` and the committed gate files equal the recomputation.
+   Which line of the `r2` output names the reason, and which three checks say `missing`?
+2. **Tamper with the evidence in memory (10 min).** Save as `playground/part8_tamper.py`:
+   ```python
+   import json
+   from pathlib import Path
+   from paperpilot.release.rules import Doc, check_r1, check_r2
+
+   data = json.loads(Path("metrics/release/r2/confirm_answers.json").read_text())
+   print("as committed:", check_r2(Doc("x", "0" * 64, data)).status)  # fail
+
+   g = data["guardrails"]["unsupported_answer"]
+   g["value"] = 0.049  # change only the number
+   print("number changed:", check_r2(Doc("x", "0" * 64, data)).detail)  # still fail: why?
+   g["status"] = "pass"  # change the status too
+   print("both changed:", check_r2(Doc("x", "0" * 64, data)).status)  # pass
+   data["primary"]["correctness_strict"]["ci_low"] = float("nan")
+   print("NaN:", check_r1(Doc("x", "0" * 64, data)).status)  # fail (fail closed)
+   ```
+   Run `uv run python playground/part8_tamper.py`. The gate accepts a doctored file that is
+   internally consistent. What, in the real pipeline, stops you doing this to the committed file?
+   (Hint: E3 and E4 in `evidence.py`, and CI's drift check.)
+3. **Why 339 questions could not clear the bar (15 min, numpy).** Save as
+   `playground/part8_power.py` (a normal-approximation sketch that ignores paper clustering, so it is
+   a little optimistic):
+   ```python
+   import numpy as np
+
+   rng = np.random.default_rng(0)
+   disc = 65 / 338  # share of questions where A and B disagree
+
+
+   def pass_rate(n: int, true_diff: float, reps: int = 20000) -> float:
+       p_b, p_a = (disc + true_diff) / 2, (disc - true_diff) / 2
+       c = rng.multinomial(n, [p_a, p_b, 1 - disc], size=reps)
+       d = (c[:, 1] - c[:, 0]) / n
+       se = np.sqrt(((c[:, 0] + c[:, 1]) / n - d**2) / n)
+       return float(np.mean(d + 1.96 * se < 0.05))
+
+
+   for n in (339, 700, 1000, 2000):
+       print(n, round(pass_rate(n, 0.0), 2), round(pass_rate(n, 0.015), 2))
+   ```
+   Columns: the rule's pass rate when the true difference is 0 and when it is +0.015. By my hand
+   calculation expect roughly 0.55 and 0.31 at n = 339 (the analyst's 48% used the wider paper-level SE),
+   rising to about 0.86 and 0.56 at 700 and about 0.95 and 0.71 at 1,000. How many questions give 90%
+   at +0.015? What does that say about how to size a guardrail?
+4. **Read the thread sweep critically (10 min).**
+   ```python
+   import json
+
+   d = json.load(open("metrics/release/r2/diag-threads.json"))
+   for k, v in d["sweep"].items():
+       print(k, v["threads"], v["latency_ms"]["p50"], v["latency_ms"]["p95"], v["load_average"][0])
+   ```
+   Compare p50 with the starting load average. If you could re-run the sweep, how would you design it
+   to separate the thread effect from the machine's load (order, repeats, a quiet host)? Then run the
+   Part 7 thread exercise in `docs/concepts.md` 13.11 on your own machine.
+5. **Why a merge commit matters (10 min, plain git).** Save as `playground/part8_merge_demo.sh`:
+   ```bash
+   set -e; cd "$(mktemp -d)"; git init -q -b main
+   git config user.name demo; git config user.email demo@example.com
+   git commit -q --allow-empty -m base
+   git switch -q -c feat
+   echo p > protocol; git add protocol; git commit -q -m protocol; P=$(git rev-parse HEAD)
+   echo e > evidence; git add evidence; git commit -q -m evidence
+   git switch -q main; git switch -q -c merged;  git merge -q --no-ff feat -m "merge commit"
+   git merge-base --is-ancestor "$P" HEAD && echo "merge commit: protocol commit IS an ancestor"
+   git switch -q main; git switch -q -c squashed; git merge -q --squash feat; git commit -q -m squashed
+   git merge-base --is-ancestor "$P" HEAD || echo "squash: protocol commit is NOT an ancestor"
+   ```
+   Then read `check_e3` in `src/paperpilot/release/evidence.py`: which line would fail after a squash?
+6. **A digest is not a tag (15 min, Docker; optional).** `docker buildx imagetools inspect
+   python:3.12-slim` prints the digest of a tag today. Pull by that digest
+   (`docker pull python@sha256:...`) and by the tag; are they the same image? Then, if you want the
+   full flow, run a throwaway local registry (`docker run -d -p 5000:5000 registry:2`), push a tiny
+   image by digest with a buildx `docker-container` builder using
+   `--output type=image,name=localhost:5000/demo,push-by-digest=true,push=true`, add a tag with
+   `docker buildx imagetools create -t localhost:5000/demo:v1 localhost:5000/demo@sha256:<digest>` and
+   inspect both. (I did not run this recipe; the builder may need `--driver-opt network=host` to reach
+   `localhost:5000`.) Which step does the `publish` job do between the push and the tag, and why?

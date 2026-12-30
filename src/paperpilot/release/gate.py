@@ -222,11 +222,16 @@ def _verdict(checks: list[Check]) -> Verdict:
 def _base(
     git: ev.GitRunner, base_release: Path | None, base_ref: str | None
 ) -> tuple[str | None, ev.BaseState]:
-    """(base manifest text, None if the base has none; and how the base was found)."""
+    """(base manifest text, None if the base has none; and how the base was found).
+
+    Without `base_ref`, the base is the first of `ev.BASE_REFS` that resolves; when that is HEAD
+    itself (main after a merge), it is HEAD's first parent (what CI uses on a push). An explicit
+    `base_ref` that resolves to HEAD stays "head" (E5 missing)."""
     if base_release is not None:
         if not base_release.is_file():
             raise GateError(f"base release file not found: {base_release}")
         return base_release.read_text(encoding="utf-8"), "found"
+    head = git.resolve("HEAD")
     if base_ref is not None:
         commit = git.resolve(base_ref)
         if commit is None:
@@ -235,7 +240,9 @@ def _base(
         commit = next((c for r in ev.BASE_REFS if (c := git.resolve(r)) is not None), None)
         if commit is None:
             return None, "none"
-    if commit == git.resolve("HEAD"):
+        if commit == head:
+            commit = git.resolve("HEAD^1") or commit  # no parent: stays HEAD ("head")
+    if commit == head:
         return None, "head"
     return git.show(commit, ev.RELEASE_FILE), "found"
 

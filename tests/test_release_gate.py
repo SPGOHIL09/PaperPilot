@@ -251,6 +251,16 @@ def test_base_ref_and_base_release_options(repo: Path) -> None:
         run(repo, None, base_release=repo / "nope.json")
 
 
+def test_default_base_at_head_falls_back_to_the_first_parent(repo: Path) -> None:
+    git = FakeGit(repo, refs={"origin/main": HEAD, "HEAD": HEAD, "HEAD^1": BASE})
+    git.files[(BASE, ev.RELEASE_FILE)] = json.dumps(manifest())
+    merged = run(repo, None, git)
+    assert merged.verdict == "baseline" and detail(merged, "E5") == ev.E5_PASS
+    assert merged.to_json() == run(repo, None, git, base_ref="HEAD^1").to_json()
+    explicit = run(repo, None, git, base_ref="HEAD")  # an explicit HEAD is still refused
+    assert explicit.verdict == "incomplete" and "resolves to HEAD" in detail(explicit, "E5")
+
+
 # ---------- E1 / errors ----------
 
 
@@ -620,6 +630,58 @@ def test_cli_gate_all_fails_on_a_failing_production_release(cli_repo: Path) -> N
     assert invoke("gate", "--all", "--write").exit_code == 1  # production r2 now fails
     (cli_repo / ev.RELEASE_FILE).write_text("{")
     assert invoke("gate", "--all").exit_code == 1
+
+
+@pytest.mark.parametrize("refs", [{"HEAD": HEAD}, {"origin/main": HEAD, "HEAD": HEAD}])
+def test_cli_gate_write_writes_nothing_when_e5_is_missing(
+    cli_repo: Path, monkeypatch: pytest.MonkeyPatch, refs: dict[str, str]
+) -> None:
+    monkeypatch.setattr(release_cli, "SubprocessGit", lambda root: FakeGit(cli_repo, refs=refs))
+    for args in (["--all"], ["--release", "r2"], []):
+        result = invoke("gate", "--write", *args)
+        assert result.exit_code == 1 and "E5 missing" in result.output
+        assert "nothing written" in result.output and "wrote" not in result.output
+    assert not (cli_repo / gate.GATE_FILE).exists()
+    assert not (cli_repo / "metrics/release/r1/gate.json").exists()
+    assert not (cli_repo / "metrics/release/r2/gate.json").exists()
+
+
+def merged_main(root: Path) -> str:
+    """Commit `root` on main, merge a feature branch into it with --no-ff (main after a PR
+    merge: origin/main absent, main == HEAD); return main's commit before the merge."""
+    (root / ev.PROTOCOL_DOC).parent.mkdir(parents=True, exist_ok=True)
+    (root / ev.PROTOCOL_DOC).write_text("protocol\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "protocol and evidence")
+    before = git(root, "rev-parse", "HEAD")
+    git(root, "checkout", "-qb", "feature")
+    (root / "notes.txt").write_text("feature\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "feature")
+    git(root, "checkout", "-q", "main")
+    git(root, "merge", "-q", "--no-ff", "-m", "merge feature", "feature")
+    assert git(root, "rev-parse", "HEAD^1") == before
+    return before
+
+
+def test_cli_gate_files_identical_for_every_base_of_a_merge(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = merged_main(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(release_cli, "get_settings", lambda: Settings(_env_file=None))
+    wrote = invoke("gate", "--all", "--write", "--base-ref", before)
+    assert wrote.exit_code == 0, wrote.output
+    files = [gate.GATE_FILE, "metrics/release/r1/gate.json", "metrics/release/r2/gate.json"]
+    written = {rel: (repo / rel).read_bytes() for rel in files}
+    for base in (["--base-ref", before], ["--base-ref", "HEAD^1"], []):  # [] : default base
+        assert invoke("gate", "--all", *base).exit_code == 0  # no drift
+        assert invoke("gate", "--all", "--write", *base).exit_code == 0
+        assert {rel: (repo / rel).read_bytes() for rel in files} == written
+    head = invoke("gate", "--all", "--write", "--base-ref", "HEAD")
+    assert head.exit_code == 1 and "resolves to HEAD" in head.output
+    assert {rel: (repo / rel).read_bytes() for rel in files} == written
 
 
 def test_cli_gate_git_error(cli_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

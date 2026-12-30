@@ -32,7 +32,8 @@ GATE_NAME = "gate.json"  # metrics/release/<id>/gate.json
 RERANKER_SELECTION = "metrics/reranker_selection.json"  # M1 (Part 6)
 RERANKER_FINAL_TEST = "metrics/reranker/final_test.json"  # M2 (Part 6; a summary, not the split)
 FROZEN = (RERANKER_SELECTION, RERANKER_FINAL_TEST)  # E3: unchanged since the protocol commit
-BASE_REFS = ("origin/main", "main")  # E5 without --base-ref: the first that resolves
+# E5 without --base-ref: the first that resolves (if it is HEAD itself: HEAD^1, see gate._base)
+BASE_REFS = ("origin/main", "main")
 # E6: test-split files tracked in git (git pathspecs) and the DVC lock entry of the split.
 TEST_SPLIT_PATHSPECS = (
     "data/eval/test.jsonl",

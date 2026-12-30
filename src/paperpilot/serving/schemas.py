@@ -243,3 +243,5 @@ class ModelsResponse(BaseModel):
     search: SearchInfo
     release: ReleaseInfo | None = None  # None: no release file (Part 7 defaults)
     torch_threads: int | None = None  # torch's intra-op threads; None: torch is not installed
+    # True: serve_torch_threads set them (PAPERPILOT_SERVE_TORCH_THREADS); False: torch's default.
+    torch_threads_set: bool = False

@@ -143,12 +143,14 @@ def test_compose_image_is_overridable_with_a_local_default(compose: dict[str, An
     assert "PAPERPILOT_IMAGE" in COMPOSE.read_text().split("\nname:", 1)[0]
 
 
-def test_compose_passes_threads_and_release_file_without_defaults(
+def test_compose_threads_default_is_the_t0_choice_and_release_file_has_none(
     compose: dict[str, Any],
 ) -> None:
     env = compose["services"]["api"]["environment"]
-    for name in ("PAPERPILOT_SERVE_TORCH_THREADS", "PAPERPILOT_RELEASE_FILE"):
-        assert name in env and env[name] is None, name  # unset in the shell: not passed
+    # T0 (metrics/release/r2/diag-threads.json) chose 8; a shell variable still overrides it,
+    # and an empty one (`-`, not `:-`) keeps torch's default, as .env.example says.
+    assert env["PAPERPILOT_SERVE_TORCH_THREADS"] == "${PAPERPILOT_SERVE_TORCH_THREADS-8}"
+    assert "PAPERPILOT_RELEASE_FILE" in env and env["PAPERPILOT_RELEASE_FILE"] is None
 
 
 def test_compose_passes_expected_digests_without_defaults(compose: dict[str, Any]) -> None:

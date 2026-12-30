@@ -17,8 +17,9 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 ✅ |
 | 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage, oracle ablation, tuning protocol, guardrails, bugs in the measurement code) | Part 3 ✅ (retrieval), Part 4 ✅ (answers) |
 | 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) (contrastive loss and temperature, hard and false negatives, GradCache, training-data leakage, query-format shortcuts, pre-registered ship rule) | Part 5 ✅ |
-| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases and pyfunc models) | Parts 0, 1, 4 ✅, 5 ✅, 6 ✅, 7 ✅, 8–10 |
+| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases and pyfunc models) | Parts 0, 1, 4 ✅, 5 ✅, 6 ✅, 7 ✅, 8 (built; PR pending), 9–10 |
 | 13 | [Serving: from a model to a service](#13-serving-from-a-model-to-a-service) (API contracts and OpenAPI, SSE streaming and time to first token, liveness vs readiness, bounded concurrency and 429, exact vs HNSW search as measured, training-serving skew and parity tests, startup guards, container images, Compose, config-selected models and the private bundle) | Part 7 ✅ |
+| 14 | [CI/CD and model promotion](#14-cicd-and-model-promotion) (the release manifest as source of truth, the pre-registered gate and blind rules, evidence integrity, fail closed, null results, publishing images by digest, rollback, thread tuning in the container) | Part 8 (built; PR pending) |
 
 ## How to use this guide
 
@@ -1125,6 +1126,11 @@ outcome. *Part 5 ✅ reused the method for model selection (11.6): rule, guardra
 "base stays" fallback were committed before any model was trained, and the test split was opened once.* `select_questions` in `answer_eval.py` builds the sets deterministically from the seed;
 `--sample N` is a prefix of the baseline's draw, so it can never leak into tune or confirm.
 
+*Part 8 (built) spent the confirmation set for the first time, as the evidence of a release decision
+(`r1` against `r2`, 339 questions, 126 papers): strict correctness +0.180 [0.129, 0.233], but the
+unsupported-answer guardrail failed (upper bound 0.0657 against 0.05). The protocol was extended to
+whole-release decisions and is discussed in [14.2](#142-the-pre-registered-gate-and-why-blind-rules).*
+
 #### Go deeper
 - **Read:** Recht et al., [Do ImageNet Classifiers Generalize to ImageNet?](https://arxiv.org/abs/1902.10811);
   Blum and Hardt, [The Ladder](https://arxiv.org/abs/1502.04585) (a reliable leaderboard when people
@@ -1155,6 +1161,13 @@ faithfulness judge could not support. `rag-v1` at k=10 and `rag-v2` at k=10 also
 guardrail is itself only as reliable as an unvalidated LLM. (These rates are from `faithful-v2`; the
 first numbers, 0.345 to 0.450, came from the buggy `faithful-v1`, see 10.11. The decision did not
 change.)
+
+*Part 8 (built) made this guardrail the deciding rule of a release (rule R2, using the same function
+`guardrail_status`). It failed again on interval width: 0.1272 to 0.142, upper bound 0.0657. The
+metric counts an abstention as 0, so a system that abstains less (here 30.7% to 15.6%) has more
+chances to be unsupported, and the faithfulness judge is unaudited: the guardrail is only as good as
+that ruler. See [14.5](#145-null-results-are-results) and
+[08-promotion-ci.md](parts/08-promotion-ci.md#analysis-of-the-r2-miss-ml-analyst-analysis-not-a-rule-change).*
 
 #### Go deeper
 - **Read:** Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
@@ -1452,6 +1465,11 @@ outputs once, so a second run needs `--reopen`; `reranker select` takes the prot
 the commit that added the protocol doc (not the latest one that touched it) and refuses to
 overwrite a selection recorded with a different protocol commit.
 
+*Reused in Part 8 (built):* the "base stays" fallback became "`r1` stays". M1 and M2 of the release
+gate check that the candidate is the eligible winner of this selection and that its final test run has
+the same digest and a CI lower bound above 0 (`ft-minilm`: 0.2619); both files are frozen from the Part 8
+protocol commit on. See [14.2](#142-the-pre-registered-gate-and-why-blind-rules).
+
 #### Go deeper
 - **Read:** the 10.3 and 10.9 lists; [Berg-Kirkpatrick et al.](https://aclanthology.org/D12-1091/)
   (significance testing in NLP); Anthropic, [A statistical approach to model evaluations](https://www.anthropic.com/research/statistical-approach-to-model-evals).
@@ -1473,9 +1491,10 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Code quality gate | **ruff, mypy, pytest, GitHub Actions** | 0 ✅ | Every push is linted, type-checked and tested |
 | Reproducible data | **DVC** | 1, 3, 4, 5, 6 ✅ | Versions data next to the code; reruns only changed stages. Parts 3 and 4 also track the caches of LLM answers, so a rebuild needs no GPU or API; Part 5 adds the training data, one model per config (`train_embedder@<name>`) and per-model indexes; Part 6 adds fetched rerankers (`fetch_reranker@<name>`), the reranker data and training stages, and a matrix of `eval_reranker@<stage1>-<reranker>` evaluation stages |
 | Experiment tracking | **MLflow** | 3 ✅, 4 ✅, 5 ✅, 6 ✅ | Records params, metrics and artifacts of every run, to compare them (Part 3 logs the dataset build and the retrieval baseline; Part 4 logs each answer-eval run with its prompt versions, `k`, models and digests; Part 5 logs data builds, training runs with per-epoch curves and digests, selection and the test run; Part 6 does the same in an experiment called `reranker`, including per-step dev and loss curves, latency and the report-only views) |
-| Model registry | **MLflow registry** | 5 ✅ (candidate alias), 6 ✅ (pyfunc), 8 | Versions models; marks which one is "production" (see 12.5) |
-| Evaluation gate | **CI + eval set** | 8 | A new model is promoted only if its metrics beat the current one |
+| Model registry | **MLflow registry** | 5 ✅ (candidate alias), 6 ✅ (pyfunc), 8 (`sync-registry` built, mirrors the manifest; no model promoted yet) | Versions models; marks which one is "production" (see 12.5; the authority is the release manifest, 14.1) |
+| Evaluation gate | **CI + eval set** | 8 (built; first decision: `r2` not promoted) | A new model is promoted only if pre-registered rules pass on committed evidence (section 14) |
 | Serving | **FastAPI + Docker Compose** | 7 ✅ | Versioned `/v1` HTTP API (search, cited answers, SSE streaming, feedback), a static UI, and a CPU-only non-root container next to a Qdrant server under Compose, with a verified private bundle (section 13) |
+| Image publishing | **GitHub Actions + GHCR** | 8 (built; first publish at merge) | A private image pushed by digest, tested, then tagged (14.6) |
 | Deployment | **Cloud** | 9 | Runs where others can use it |
 | Observability | **Langfuse**, metrics | 10 | Traces each query: what was retrieved, what the LLM said, latency |
 | Drift + retraining | **Prefect** | 10 | Detects when new queries/papers differ from training data; retrains |
@@ -1638,8 +1657,9 @@ each response says whether a `candidate` model served it (13.10).
 ### 12.5 Model registry aliases
 
 *Built in Part 5 ✅ (`register_embedder` in [pipeline.py](../src/paperpilot/training/pipeline.py)) and
-Part 6 ✅ (`register_reranker` in [pipeline.py](../src/paperpilot/reranking/pipeline.py)). Used for real
-in Part 8.*
+Part 6 ✅ (`register_reranker` in [pipeline.py](../src/paperpilot/reranking/pipeline.py)). Part 8
+(built, PR pending) adds `release sync-registry`, which sets the `production` alias from the release
+manifest; see the last paragraph and [14.1](#141-the-release-manifest-as-the-source-of-truth).*
 
 An experiment tracker records runs; a **model registry** records which model *versions* exist and
 which one plays which role. An **alias** is a mutable, named pointer to one version
@@ -1671,6 +1691,18 @@ lives in the local MLflow store, not in the committed metrics, and the serving d
 *Part 7 ✅ and the aliases:* the API does **not** read the registry yet. A non-default retriever or
 reranker is chosen through `PAPERPILOT_RETRIEVER` / `PAPERPILOT_RERANKER` and labelled `candidate`
 in `/v1/models` and in every response; moving the default by repointing an alias is Part 8's job.
+
+*Part 8 (built; deep dive: [08-promotion-ci.md](parts/08-promotion-ci.md#how-promote-rollback-and-sync-registry-work)):*
+the answer to "who decides what is production" is **not** the registry. `configs/release.json`, in
+git, is the authority; `paperpilot release sync-registry` copies the committed production release
+onto the registry (alias `production` on `paperpilot-embedder` and `paperpilot-reranker`, tags
+`release_id` and `released_at`, one MLflow run in experiment `release`; the alias is set only for
+non-baseline components, and for a baseline component, such as today's `r1`, it is removed) and refuses if the manifest is
+uncommitted, the gate file is not the recomputed one, or a version's `model_digest` tag differs from
+the release's digest. The registry is a view, rebuilt from the manifest, never read back into it.
+Serving reads the manifest, not the registry. Honest status: no model has been promoted, so the
+`production` alias has never pointed at a version, and `sync-registry` is unit-tested (with a fake
+client and an MLflow adapter test) but I saw no run against the real registry.
 
 #### Go deeper
 - **Read:** MLflow, [Model Registry](https://mlflow.org/docs/latest/ml/model-registry/) (the "Model
@@ -2003,6 +2035,12 @@ choice: a service that refuses to start is noticed in seconds, a wrong index is 
 The self-check exists because names lie: the base embedder's digest is `...@unpinned`, so only
 re-embedding proves the model still reproduces the index.
 
+*Part 8 (built) feeds a guard:* when the served reranker is the one the release names and the release
+digest is a sha256, that digest becomes the expected digest, so `serve_strict` refuses weights that are
+not the released ones (the `base` retriever has a hub id, not a sha256, so it adds no check). A bundle
+whose `release.json` differs from the image's baked release file also makes strict startup refuse. The
+CI e2e proves the refusal by starting the API with a wrong reranker digest ([14.3](#143-evidence-integrity-digests-hashes-and-append-only-history)).
+
 #### Go deeper (13.7)
 - **Read:** the 12.4 list (Rules of Machine Learning, Hidden Technical Debt in ML Systems);
   Breck et al., [The ML Test Score](https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/)
@@ -2101,7 +2139,11 @@ their digests (sha256 of `model.safetensors`, the Ollama model digest), the inde
 the self-check result and a `default` or `candidate` label; every response repeats the models used
 with `candidate: true` when a non-default retriever or reranker served it; the request log records
 the digests. That is 12.4 (the identity of an artifact is part of the artifact) carried into the
-running service, and 12.5 (aliases) will be what Part 8 uses to move the default.
+running service. (Part 8, built: what moves the default is not an alias but the release manifest,
+`configs/release.json`; precedence is an explicit environment variable, then the manifest's production
+release, then the `Settings` defaults, see [14.1](#141-the-release-manifest-as-the-source-of-truth).
+`/v1/models` also reports the release id, the release file's sha256 and any overrides, and the request
+log records the release id.)
 
 **The private bundle** is how the models travel. `serve bundle` copies the base embedder's pinned
 Hugging Face snapshot, the chosen rerankers, the BM25 index and the paper catalog into one folder
@@ -2178,9 +2220,22 @@ diagnostic's embedding-only p50 (48.8 ms), so the two do not line up. The likeli
 the cost of 11 threads depends on how busy the host is, and the diagnostic (no timestamp recorded)
 and the rerun ran at different times; "about 40 ms" is a bound under the diagnostic's conditions,
 not a constant. The diagnostic loaded the served base embedder
-(`bge-small-en-v1.5`; its first note wrongly said `qtr-hn` and was corrected). **Nothing was changed**: a thread cap in the image or in `Settings` is a candidate follow-up. A
+(`bge-small-en-v1.5`; its first note wrongly said `qtr-hn` and was corrected). **Nothing was changed in Part 7**: a thread cap in the image or in `Settings` was a candidate follow-up. A
 caution that applies to every such fix: change one thing, re-measure on a quiet machine, and keep
 the before and after.
+
+**Part 8 followed it up (built; [14.8](#148-thread-tuning-and-container-latency)).** `Settings` now has
+`serve_torch_threads` (optional, at least 1; it caps torch's threads before any model loads, and
+`/v1/models` reports the effective count and, additively, `torch_threads_set`: true when the setting
+set it, false when torch's default is in force). A pre-registered sweep, T0, ran reranked `/v1/search` in
+the container with torch's default (11 threads here), 2, 4 and 8: p50 **1,913, 2,282, 1,250 and 1,155
+ms**. 8 threads had the lowest p50, so the compose default is 8 when the variable is unset (the line is
+`${PAPERPILOT_SERVE_TORCH_THREADS-8}`, no colon: set but empty gives torch's own default). The
+cap is not clamped to the container's CPUs, so a 2 to 4 core host would oversubscribe. It agrees in direction with the finding above (11 is slow), and
+shows too few is slow as well for the heavier reranker. The caveats are the same as for every run in
+this section: the host was busy during the first two runs (load average 11.9 and 9.9 at their start,
+against 6.6 to 7.0 for the last two), the settings ran in a fixed order while the load fell, and each
+was one run, so the 4 against 8 gap (8%) is not separated from machine state.
 
 #### Go deeper (13.11)
 - **Read:** PyTorch,
@@ -2199,6 +2254,353 @@ the before and after.
   once with the laptop idle and once with a busy loop running in another terminal
   (`yes > /dev/null`), and compare the two curves: which thread count suffers most under load, and
   what does that say about trusting one benchmark run?
+
+## 14. CI/CD and model promotion
+
+*Built in Part 8 (code and docs done, PR pending merge): `src/paperpilot/release/`,
+`configs/release.json`, `.github/workflows/ci.yml`, `docker/ci-e2e.sh`. Deep dive:
+[08-promotion-ci.md](parts/08-promotion-ci.md).*
+
+**Continuous integration** (CI) runs checks on every change; **continuous delivery** (CD) keeps what
+passes always releasable. For software the "change" is code. For an ML system it is also a **model**,
+and "is it better?" is a statistical question, not a test that is green or red. Part 8 adds the
+missing step: a **promotion decision**, made by written rules on committed evidence, recorded in git,
+and enforced before an image is published.
+
+| Piece | What it is in PaperPilot |
+|---|---|
+| The record of production | `configs/release.json`: release `r1` (`base` retriever, no reranker), `production: r1`, no events |
+| The decision | `paperpilot release gate`: rules M1, M2, R0-R2, T0, D1, D2, E1-E6 (`release/rules.py`) |
+| The act | `release promote` / `release rollback`, which move the pointer and append an event |
+| The enforcement | CI jobs `check`, `gate`, `docker`, `publish` (private image on GHCR) |
+| The first decision | **`r2` (base + `ft-minilm`) not promoted**: R1 passed (+0.180), R2 failed (guardrail upper bound 0.0657 against 0.05) |
+
+Honest status: the mechanism works on the one real decision it has made (it refused). The container
+checks D1 and D2 were not run, the publish path has not run on a real runner, and no promotion or
+rollback has happened for real.
+
+### 14.1 The release manifest as the source of truth
+
+*Built in Part 8. Deep dive: [08-promotion-ci.md](parts/08-promotion-ci.md#how-promote-rollback-and-sync-registry-work).*
+
+"What is in production?" needs one authoritative answer. In PaperPilot it is a JSON file in git:
+`releases` (append-only; each names a retriever and reranker with their model digests and the hashes
+of the evidence files behind it), a `production` pointer to one release, and `events` (promotions and
+rollbacks). Today it holds `r1`: schema `release-v1`, retriever `base` with digest
+`BAAI/bge-small-en-v1.5` (a hub id, not a sha256), reranker `null`, gate verdict `baseline`. A
+validator (`ReleaseFile._history`) ties the pointer to the events: the first event must start at the
+lowest-numbered release, each event must start where the last one ended, and `production` must be
+where the last one ended, so a hand-edited pointer that the history does not explain does not load.
+
+Why a file in git rather than a registry alias or a setting on the server: a promotion becomes a
+**reviewable diff** with history (`git log`, `git blame`); CI can **recompute** the decision from it;
+a rollback is a commit; and there is no hidden state. This is the same idea as GitOps (desired
+state declared, versioned, immutable history) and as the Twelve-Factor "config is separate from
+code". The MLflow alias `production` is a **view** of the manifest (rebuilt by `release sync-registry`,
+never read back, see 12.5).
+
+**Serving reads it.** Precedence, highest first: an explicit `PAPERPILOT_RETRIEVER` /
+`PAPERPILOT_RERANKER` (labelled `candidate` and listed under `release.overrides` in `/v1/models`
+only when it differs from the release's model; equal to the release's it is `default`), then
+the manifest's production release, then the `Settings` defaults (`base` / `none`), which stay as the
+offline baseline that works with no manifest. Env above the release is deliberate: you can try a candidate without
+touching production, which is how `r2` was served in the thread sweep (`release.id` `r1`,
+`overrides: ["reranker"]`). Release above env would make that impossible.
+
+#### Go deeper (14.1)
+- **Read:** [OpenGitOps principles](https://opengitops.dev/); The Twelve-Factor App,
+  [Config](https://12factor.net/config); MLflow [Model Registry](https://mlflow.org/docs/latest/ml/model-registry/)
+  (aliases: mutable pointers, and why this project does not make them the authority).
+- **Book:** *Designing Machine Learning Systems*, ch. 10 (MLOps infrastructure: registries and
+  versioning); Humble and Farley, *Continuous Delivery*, ch. 5 (the deployment pipeline).
+- **Try it:** run `uv run paperpilot release show`, then read `ReleaseFile._history` in
+  `src/paperpilot/release/schema.py`. In a copy of the manifest under `playground/`, add an `events`
+  entry that moves production to `r2` without adding release `r2` and load it with `load_release_file`:
+  which validation message do you get? Then explain why the pointer and the events are both stored.
+
+### 14.2 The pre-registered gate and why blind rules
+
+*Built in Part 8. Extends 10.9 and 11.6.*
+
+A **gate** is a rule that must pass before a change moves on. A gate you write **after** seeing the
+numbers measures nothing: with enough freedom (which metric, which threshold, which subset) some
+reading of any result passes (Gelman and Loken's "garden of forking paths"). So Part 8 wrote the
+rules, thresholds and the outcome of a failure in `docs/parts/08-promotion-ci.md` **before any
+measurement**, as the **protocol commit** (`bf66913`). Later changes are **amendments that only
+add**; the gate finds the protocol commit as the commit that first *added* the file, so editing the
+file does not move it. The thresholds are **constants in `rules.py`**, not settings or flags.
+
+Two labels on every rule (shown in the gate file as `blind` and `blocking`):
+- **Blind:** the outcome was unknown when the rule was written. M1 and M2 (the reranker was already
+  the selected winner with a final test CI above 0) were **not** blind and are labelled
+  `known_before_protocol`; R0, R1, R2, T0, D1, D2 were.
+- **Blocking:** a miss stops promotion. T0 (the thread sweep) is report-only: it sets a default.
+
+The answer rules for `r2` against `r1`, on the 339 confirm questions (126 papers, never run before):
+R0 the comparison is the claimed one (same questions, same judges, the protocol's prompt, k, mode
+and generator); R1 strict correctness up by at least **+0.03** with a paired paper-level bootstrap
+CI lower bound above 0 (10,000 resamples, seed 13); R2 every Part 4 guardrail passes. Outcome rule:
+if a blocking rule fails, the baseline stays, the failure is recorded, and **a fix is a new release
+id with fresh evidence**, never a rewrite of the miss. Result for `r2`: R0 pass, R1 pass (+0.1799,
+[0.1286, 0.2331]), **R2 fail**, so verdict `fail`.
+
+#### Go deeper (14.2)
+- **Read:** Center for Open Science, [Preregistration](https://www.cos.io/initiatives/prereg); Gelman
+  and Loken, [The garden of forking paths](https://sites.stat.columbia.edu/gelman/research/unpublished/forking.pdf)
+  (PDF); Google, [Rules of Machine Learning](https://developers.google.com/machine-learning/guides/rules-of-ml)
+  (rule 9, detect problems before exporting models); the 10.9 and 11.6 lists.
+- **Book:** Kohavi, Tang and Xu, *Trustworthy Online Controlled Experiments*, ch. 7 (metrics and
+  guardrails; chapter number from memory); *Designing Machine Learning Systems*, ch. 6.
+- **Try it:** open `metrics/release/r2/gate.json` and for each check write down: blind or not,
+  blocking or not, status. Which rules could the owner have failed when they were written? Then
+  invent a new rule you would pre-register for the next release, with its threshold and what a
+  miss would mean, before looking at any number.
+
+### 14.3 Evidence integrity: digests, hashes and append-only history
+
+*Built in Part 8.*
+
+A rule set is only as good as the evidence it reads. The gate checks that the evidence is what it
+claims to be, not that it is true (it cannot):
+- **E4, a hash per file:** the release records the sha256 of every evidence file; a changed byte fails.
+- **E3, committed after the protocol:** each evidence file was first committed **after** the protocol
+  commit, which must be an **ancestor** of the commit being checked (`git merge-base --is-ancestor`).
+  Part 6's selection and final-test files must be **unchanged** since it.
+- **E5, append-only:** against the base (`main`, or the push's `before`), no release was changed or
+  removed, they are still first and in order, and the base's events are a **prefix** of the current
+  ones. Amendment 1 found the first version compared the manifest with itself on a push to `main`, so
+  it always passed; now an explicit base that resolves to HEAD is `missing`, and the default base on
+  `main` falls back to `HEAD^1` (the push's previous commit) rather than HEAD.
+- **E6, the test split stays closed:** no test-split file changed since the protocol commit.
+- **E2, a digest chain:** the reranker digest must be the same in the release, the Part 6 selection,
+  the final test, the confirm run and the digest the service reported in the container runs; the
+  chunks digest the same across the runs. For `r2` E2 is `missing`, because the container runs were
+  not made. The `base` retriever's weights are not pinned (its "digest" is the hub id), so E2 shows the
+  same retriever **name**, not the same weights.
+
+The git requirements have a consequence: **merge the PR with a merge commit.** A squash or rebase
+merge creates new SHAs, so the protocol commit and the evidence commits stop being the ones the
+manifest and E3 refer to. Said plainly, a squash or rebase merge **permanently breaks the gate on `main`**
+(E3 and all three committed gate files; the reviewer reproduced it in a throwaway clone, I did not run it),
+so choose "Create a merge commit". And CI recomputes everything: the `gate` job runs `release gate --all` and
+fails if any committed gate file differs from the recomputation.
+
+#### Go deeper (14.3)
+- **Read:** Git, [`git merge-base --is-ancestor`](https://git-scm.com/docs/git-merge-base); GitHub,
+  [about merge methods](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github);
+  the OCI [digest definition](https://github.com/opencontainers/image-spec/blob/main/descriptor.md)
+  (the same content-addressing idea).
+- **Book:** *Designing Machine Learning Systems*, ch. 6 (experiment tracking and versioning); Chacon
+  and Straub, *Pro Git*, ch. 3 (branching and merging).
+- **Try it:** run exercise 5 of the Part 8 doc (the merge-commit demo), then read `check_e3` and
+  `check_e5` in `src/paperpilot/release/evidence.py`. Which sentence of `check_e3` fails after a squash?
+  What would E5 say if a later commit changed the `reason` text of `r1`?
+
+### 14.4 Fail closed
+
+*Built in Part 8.*
+
+A check that cannot decide has two safe-looking choices: **fail open** (let it through) or **fail
+closed** (stop it). A gate must fail closed: "I couldn't tell" is not "it is fine" (OWASP calls the
+principle "fail securely"). The code does this in specific places:
+- A missing evidence file is `missing`; an unreadable one, a wrong type or **NaN** or infinity is
+  `fail`. Amendment 1's review found the first gate **failed open on NaN**; fixed before any measurement.
+- No comparison tolerance: a recorded number is compared with the limit exactly, differences of
+  4-decimal values are taken in `Decimal`, and the D1 match rate is integer arithmetic
+  (`100 * matches >= 97 * queries`).
+- The verdict has a middle state: any blocking `missing` gives `incomplete`, which also does not promote.
+- `promote` refuses before writing anything if there is no T0 file, no base for E5, or the release id
+  exists already; on any non-pass it writes only the null-result record.
+- `rollback` has **no force flag**, and refuses a target that does not recompute to `baseline` or `pass`.
+- The R2 rule decides each guardrail with the same function as `compare-answers` and also requires its
+  answer to **equal** the status the tool recorded.
+
+The cost is false refusals and friction, which is the right trade for a production gate. It is the
+same idea as `serve_strict` (13.7): a service that refuses to start with the wrong weights is
+noticed in seconds.
+
+#### Go deeper (14.4)
+- **Read:** OWASP, [Fail securely](https://community.owasp.org/Fail_securely); Google SRE book,
+  [Release Engineering](https://sre.google/sre-book/release-engineering/); the 13.7 list.
+- **Book:** Nygard, *Release It!* (2nd ed.), ch. 5 (stability patterns: fail fast).
+- **Try it:** run exercise 2 of the Part 8 doc (it builds a doctored copy of the confirm file in
+  memory): which edit makes R2 flip, which one is refused, and what does NaN do? Then say in one
+  sentence what in the real pipeline stops you doing this to the committed file.
+
+### 14.5 Null results are results
+
+*Hit in Part 8.*
+
+Pre-registering a gate means it can say no. Part 8's first decision was a no, and it was planned for
+(the protocol said a null result "is a successful outcome of the part"). What the data did and did not say:
+- **The primary metric moved clearly:** strict correctness 0.4469 to 0.6268, +0.180 [0.129, 0.233].
+- **The guardrail could not be cleared with this sample:** unsupported-answer rate 0.1272 to 0.142
+  (+0.015), upper CI bound **0.0657** against a limit of **below 0.05**. The paired counts are 30
+  unsupported only in A, 35 only in B, 13 in both, 260 in neither. **McNemar's test** on 30 against 35
+  gives p about 0.62 (no evidence of a difference either way).
+- **Power.** The standard error of the difference is about 0.026, so the upper end of a 95% interval
+  sits about 0.051 above the estimate. If the true difference were 0, the rule would pass about **48%** of
+  the time: with 339 questions it is a coin flip. At the observed +0.015, the expected upper bound
+  reaches 0.05 at about **710 questions** (and is still a coin flip there; more are needed to pass
+  reliably). **Statistical power** is the chance a test detects what is really there; it grows with
+  sample size, and a limit this close to the noise needs a big sample.
+- **Structure of the metric.** The unsupported-answer rate counts an abstention as 0 and averages
+  over all questions, so a system that answers more is penalised: `r2` abstained 30.7% to 15.6%;
+  per answered question the unsupported share **fell** (0.184 to 0.168). And the ruler is an
+  unaudited LLM judge: the mean correctness score (judge 1 / 0.5 / 0) of `r2`'s answered "unsupported"
+  rows is 0.72 and 77% of them cited a labelled-positive chunk, which suggests the judge mislabels
+  some good answers (a hypothesis).
+- **A pattern, not a surprise:** in four of the five end-to-end comparisons of a fine-tuned model the
+  same guardrail missed on interval width (upper bounds 0.069 Part 5 test, 0.0725 and 0.055 Part 6 val
+  and test, and now 0.0657; Part 5's val run passed, and those questions had selected the winner).
+
+What to do with a null: keep it, explain it, **do not tune the rule on the same data**. Follow-ups
+that are legitimate: audit the judge by hand; run a **new** pre-registered comparison, as a new
+release id on 700 or more fresh questions, with the rule unchanged and a power calculation in the
+protocol. Reading the result as "the reranker is harmful" is as wrong as "the guardrail is wrong,
+promote it": the data supports neither.
+
+#### Go deeper (14.5)
+- **Read:** Ioannidis, [Why Most Published Research Findings Are False](https://journals.plos.org/plosmedicine/article?id=10.1371/journal.pmed.0020124)
+  (underpowered studies and selective reporting); Wikipedia,
+  [Power of a test](https://en.wikipedia.org/wiki/Power_of_a_test) and
+  [McNemar's test](https://en.wikipedia.org/wiki/McNemar%27s_test); the 10.3 and 10.10 lists.
+- **Book:** Kohavi, Tang and Xu, *Trustworthy Online Controlled Experiments*, ch. 17 (the statistics,
+  including power; chapter number from memory); *AI Engineering*, ch. 3 and 4 (evaluation).
+- **Try it:** run exercise 3 of the Part 8 doc (`playground/part8_power.py`, a numpy simulation). Find
+  how many questions give a 90% chance of passing at a true difference of +0.015, and at 0. Then write the
+  sentence you would add to a protocol so that the sample size is justified before the run.
+
+### 14.6 Publishing images by digest and immutable tags
+
+*Built in Part 8; not yet run on a real runner.*
+
+A **tag** (`:main`, `:sha-1a2b3c4`) is a **mutable name**: someone can push a different image under it.
+A **digest** (`sha256:...`) is the hash of the image's manifest (here an index, because provenance and
+SBOM attestations are attached), so it names exact bytes: if the bytes change the digest changes. Safe publishing therefore tests and promotes a **digest**:
+1. build and push the image **by digest only** (`push-by-digest=true`, no tag; provenance and SBOM
+   attestations attached);
+2. pull `repo@sha256:...` and run the end-to-end script on it;
+3. only if that passed, add the tag `sha-<short>` (`docker buildx imagetools create`, which adds a name to
+   the same manifest: no rebuild);
+4. on a push to `main`, add `:main` last, and only if `git ls-remote origin refs/heads/main` still equals
+   the commit being published (a newer push owns it).
+
+A failed e2e therefore leaves **no tag at all** (the untagged digest just sits in the registry),
+and a tag never points at an untested image. Around it: the repository is private and the GHCR
+package defaults to private; workflow permissions are `contents: read`, and only `publish` has
+`packages: write`; the only credential is the built-in `GITHUB_TOKEN`; third-party actions in
+`publish` are pinned to commit SHAs, because a version tag of an action is mutable too. Enforcement
+sits inside `publish` (it `needs` `check`, `gate` and `docker`) because branch protection on a
+private repository depends on the GitHub plan, which is unconfirmed. Limits, unverified until the
+PR merges: the pushed package's privacy and linking, attestations surviving the retag, and the whole
+path on a real runner. The Part 7 note still applies in spirit: build inputs pinned by tag (the
+base image) can drift under you (13.8); Part 8 did not change that: the base images are still pinned by
+tag only (`python:3.12.16-slim-bookworm` and `ghcr.io/astral-sh/uv:0.13.10` in `docker/api.Dockerfile`).
+
+#### Go deeper (14.6)
+- **Read:** Docker, [pin base image versions](https://docs.docker.com/build/building/best-practices/#pin-base-image-versions),
+  the [image exporter](https://docs.docker.com/build/exporters/image-registry/) (`push-by-digest`),
+  [`imagetools create`](https://docs.docker.com/reference/cli/docker/buildx/imagetools/create/),
+  [`imagetools inspect`](https://docs.docker.com/reference/cli/docker/buildx/imagetools/inspect/) and
+  [build attestations](https://docs.docker.com/build/metadata/attestations/); GitHub,
+  [security hardening for Actions](https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions),
+  [`GITHUB_TOKEN`](https://docs.github.com/en/actions/security-for-github-actions/security-guides/automatic-token-authentication),
+  [workflow `permissions`](https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions#permissions)
+  and the [Container registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+- **Book:** Humble and Farley, *Continuous Delivery*, ch. 5 and ch. 10; *Designing Machine Learning
+  Systems*, ch. 7.
+- **Try it:** run exercise 6 of the Part 8 doc: inspect a public tag's digest, pull by digest, and (optional)
+  push by digest to a local registry then add a tag. Then read `.github/workflows/ci.yml` `publish` and
+  list, in order, which step could be reordered without changing the guarantee and which could not.
+
+### 14.7 Rollback
+
+*Built in Part 8 (`release rollback`); only exercised in unit tests.*
+
+**Rollback** is returning production to a known-good state fast. The design rules here:
+- The way out is always the **baseline**, `r1`, which carries no evidence, so rollback does not depend on
+  the evidence of the release you are leaving. It still needs a valid manifest (E1) and a base to check
+  append-only against (E5). Without `--base-ref` the base falls back to `origin/main`, then `main`, and
+  when that is HEAD itself (`main` after a merge) to `HEAD^1`, as CI does on a push; it refuses only
+  when no base resolves or an explicit `--base-ref` resolves to HEAD.
+- It is **gated like a promotion** (the target must still recompute to `baseline` or `pass` as production
+  of the new manifest) and has **no force flag**: an emergency path that skips the rules becomes the way
+  round the rules.
+- It appends a `rollback` event, so production's history is complete, and writes the gate files before the manifest.
+- **A refused promotion writes no event**, so "what we tried and what the gate said" lives in the
+  `r2` gate file and the Part 8 doc, not in the manifest.
+
+What rollback is **not**: the service reads the release file at **startup** (and the image bakes
+`configs/release.json`), so a rollback commit reaches a running service only through a rebuilt image
+or a restart with the new file. My reading of the code (an explicit environment variable beats the
+release) is that the fastest lever is a restart with `PAPERPILOT_RERANKER=none`: no rebuild, and it
+reverts only the reranker; the rollback commit records it afterwards. This is a reading, not
+exercised. Not built: canary or percentage rollouts, automatic
+rollback on a metric, and rollback of the vector index (a different artifact).
+
+#### Go deeper (14.7)
+- **Read:** Google SRE workbook, [Canarying Releases](https://sre.google/workbook/canarying-releases/)
+  (what a progressive rollout adds, and what Part 8 does not do); Google SRE book,
+  [Release Engineering](https://sre.google/sre-book/release-engineering/).
+- **Book:** Nygard, *Release It!* (2nd ed.), ch. 5 (stability patterns); *Designing Machine Learning
+  Systems*, ch. 9 (test in production: canary releases, shadow deployment, A/B).
+- **Try it:** read `rollback` in `src/paperpilot/release/promote.py` and the test
+  `test_round_trip_promote_rollback_gate_all` in `tests/test_release_promote.py`. Write down the
+  order in which files are written and say what state is left if the process is killed after the
+  gate files but before the manifest.
+
+### 14.8 Thread tuning and container latency
+
+*Measured in Part 8 (T0). Extends 13.11.*
+
+Torch spreads one CPU operation over a thread pool sized from the cores it sees (11 inside this Docker
+VM). Too many threads per small operation waste time on coordination; too few leave cores idle. The
+right number is empirical, so Part 8 pre-registered a **sweep** (rule T0): run reranked `/v1/search`
+(50 candidates) at concurrency 1 on val QASPER questions 221-320 for `serve_torch_threads` in default,
+2, 4, 8, and take the **lowest p50**; within 5% of it, take the **fewer threads**. Result (p50, ms):
+default (11) **1,913**, 2 **2,282**, 4 **1,250**, 8 **1,155**, so the compose default is 8
+(`PAPERPILOT_SERVE_TORCH_THREADS: ${...-8}`: unset gives 8, set but empty gives torch's own default;
+the sweep tool now requires the `default` setting to report `torch_threads_set` false, but the committed
+`r2` sweep predates that field, so for `r2` "the default run had the variable unset" is a by-hand
+check). Both extremes are slower than the
+middle for this workload; the p95 shows it more strongly (default 4,783 ms against 1,233 ms at 8).
+
+Why to distrust the exact choice (it is in the doc, restated): the host's **load average** was 11.9
+and 9.9 at the start of the first two runs against about 6.6 to 7 for the last two (it is the host
+Mac's, not the container's), the settings ran in a fixed order while the machine got quieter, and each
+is one run. A better design shuffles the order and repeats. **Load average** is the average number of
+runnable processes over 1, 5 and 15 minutes; a value above your core count means work is queueing.
+Also: T0 is **not** D2. D2 (container search p95, median of three runs at most 1,500 ms) was not run;
+the 1,500 ms bar is itself looser than Part 6's 1.0 s limit, which the owner set because 1.0 s
+looked likely to fail in a container. The default is also specific to this VM: set it to your core
+count on another machine.
+
+#### Go deeper (14.8)
+- **Read:** PyTorch, [Performance Tuning Guide](https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html)
+  ("Utilize OpenMP"); Brendan Gregg, [The USE Method](https://www.brendangregg.com/usemethod.html);
+  Dean and Barroso, [The Tail at Scale](https://research.google/pubs/the-tail-at-scale/); the 13.11 list.
+- **Book:** *Designing Data-Intensive Applications*, ch. 1 (percentiles and why one run is not a
+  distribution); *AI Engineering*, ch. 9 (inference optimization).
+- **Try it:** run exercise 4 of the Part 8 doc (print the sweep with each run's starting load
+  average) and the 13.11 exercise on your own machine. Design the sweep you would run to separate the
+  thread effect from the machine's load, and state what result would change the compose default.
+
+#### Go deeper (CI/CD and promotion as a whole)
+- **Read:** Martin Fowler, [Continuous Delivery](https://martinfowler.com/bliki/ContinuousDelivery.html) and
+  [Deployment Pipeline](https://martinfowler.com/bliki/DeploymentPipeline.html); Google SRE book,
+  [Release Engineering](https://sre.google/sre-book/release-engineering/); Google, [Rules of Machine
+  Learning](https://developers.google.com/machine-learning/guides/rules-of-ml); Breck et al.,
+  [The ML Test Score](https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/)
+  (a rubric for production readiness, including model checks before release).
+- **Book:** Humble and Farley, *Continuous Delivery*, ch. 5 (the deployment pipeline) and ch. 10
+  (deploying and releasing); Chip Huyen, *Designing Machine Learning Systems*, ch. 9 and 10; Chip
+  Huyen, *AI Engineering*, ch. 10 (architecture and user feedback). (Chapter numbers for *Continuous
+  Delivery* are from memory; check them.)
+- **Try it:** run the six exercises at the end of
+  [08-promotion-ci.md](parts/08-promotion-ci.md#try-it) in order, then explain in two minutes, without
+  notes, what happens between `git push` and a `:main` image, and which three things the pipeline
+  cannot tell you.
 
 ---
 
