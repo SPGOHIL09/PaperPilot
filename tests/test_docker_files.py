@@ -153,11 +153,20 @@ def test_compose_threads_default_is_the_t0_choice_and_release_file_has_none(
     assert "PAPERPILOT_RELEASE_FILE" in env and env["PAPERPILOT_RELEASE_FILE"] is None
 
 
-def test_compose_passes_expected_digests_without_defaults(compose: dict[str, Any]) -> None:
+def test_compose_passes_digests_and_part9_settings_without_defaults(
+    compose: dict[str, Any],
+) -> None:
     from paperpilot.config import Settings
 
     env = compose["services"]["api"]["environment"]
-    for field in ("serve_expected_embedder_digest", "serve_expected_reranker_digest"):
+    for field in (
+        "serve_expected_embedder_digest",
+        "serve_expected_reranker_digest",
+        "serve_log_sink",
+        "serve_answers_per_client_hour",
+        "serve_answer_budget_per_day",
+        "serve_client_ip_header",
+    ):
         assert field in Settings.model_fields
         name = f"PAPERPILOT_{field.upper()}"
         assert name in env and env[name] is None, name

@@ -9,12 +9,14 @@ from typing import Any
 import anyio
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from paperpilot.config import Settings
 from paperpilot.serving import app as app_module
 from paperpilot.serving.app import create_app, openapi_json, print_openapi, run_api, sse_events
 from paperpilot.serving.errors import (
     LLMBadReply,
+    LLMBudgetExhausted,
     LLMRateLimited,
     LLMTimeout,
     LLMUnavailable,
@@ -178,6 +180,7 @@ def test_malformed_json_is_a_validation_error(settings: Settings) -> None:
         (LLMBadReply(), 502, "llm_bad_reply"),
         (LLMUnavailable(), 503, "llm_unavailable"),
         (LLMRateLimited(), 429, "llm_rate_limited"),
+        (LLMBudgetExhausted(), 503, "llm_budget_exhausted"),
     ],
 )
 def test_ask_llm_errors(settings: Settings, error: Exception, status: int, code: str) -> None:
@@ -578,6 +581,130 @@ def test_failing_log_dir_never_fails_a_request(settings: Settings, tmp_path: Pat
     assert c.post("/v1/ask/stream", json={"query": QUERY}).status_code == 200
     r = c.post("/v1/feedback", json={"request_id": "a", "rating": "up"})
     assert (r.status_code, r.json()["stored"]) == (202, False)
+
+
+def test_request_log_auth_without_a_configured_key(settings: Settings) -> None:
+    assert settings.serve_api_key is None
+    c = client(settings)
+    c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "request-open"})
+    c.post("/v1/search", json={"query": QUERY}, headers={"X-API-Key": "anything-at-all"})
+    c.post("/v1/ask", json={"query": QUERY}, headers={"X-Request-ID": "bench-ask-0001"})
+    c.post("/v1/ask/stream", json={"query": QUERY}, headers={"X-Request-ID": "bench-stream-01"})
+    c.post("/v1/search", json={"query": ""}, headers={"X-Request-ID": "bench-invalid-1"})
+    c.post("/v1/search", json={"query": QUERY}, headers={"X-Request-ID": "xbench-not-01"})
+    assert [r["auth"] for r in request_logs(settings)] == [
+        "public",
+        "public",  # no key is configured, so a sent key is not "keyed"
+        "bench",
+        "bench",
+        "bench",  # failures are classed too
+        "public",  # only a `bench-` prefix counts
+    ]
+
+
+def test_request_log_auth_with_a_key(settings: Settings) -> None:
+    keyed = settings.model_copy(update={"serve_api_key": SecretStr(KEY)})
+    c = client(keyed)
+    good = {"X-API-Key": KEY}
+    c.post("/v1/search", json={"query": QUERY}, headers=good)
+    c.post("/v1/ask", json={"query": QUERY}, headers=good)
+    c.post("/v1/ask/stream", json={"query": QUERY}, headers=good)
+    c.post("/v1/search", json={"query": ""}, headers=good)  # 422 after the key check
+    assert c.post("/v1/search", json={"query": QUERY}).status_code == 401
+    wrong = {"X-API-Key": "wrong-key"}
+    assert c.post("/v1/ask", json={"query": QUERY}, headers=wrong).status_code == 401
+    c.post("/v1/search", json={"query": QUERY}, headers={**good, "X-Request-ID": "bench-key-01"})
+    records = request_logs(keyed)
+    assert [(r["status"], r["auth"]) for r in records] == [
+        (200, "keyed"),
+        (200, "keyed"),
+        (200, "keyed"),
+        (422, "keyed"),
+        (401, "public"),
+        (401, "public"),  # a wrong key is rejected, never "keyed"
+        (200, "bench"),  # the bench prefix wins over the key
+    ]
+    for path in keyed.serve_log_dir.iterdir() if keyed.serve_log_dir else []:
+        text = path.read_text()
+        assert KEY not in text and "wrong-key" not in text, path
+        assert "LoRA freezes the weights" not in text  # never the answer text
+        assert "testclient" not in text  # never the client address
+
+
+def test_stdout_sink_writes_json_lines_and_no_files(
+    settings: Settings, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log_dir = tmp_path / "never-created"
+    stdout = settings.model_copy(
+        update={
+            "serve_log_sink": "stdout",
+            "serve_log_dir": log_dir,
+            "serve_api_key": SecretStr(KEY),
+        }
+    )
+    c = client(stdout)
+    capsys.readouterr()
+    good = {"X-API-Key": KEY, "X-Request-ID": "request-stdout"}
+    assert c.post("/v1/search", json={"query": QUERY}, headers=good).status_code == 200
+    assert c.post("/v1/ask/stream", json={"query": QUERY}, headers=good).status_code == 200
+    assert c.post("/v1/ask", json={"query": QUERY}).status_code == 401
+    r = c.post("/v1/feedback", json={"request_id": "a", "rating": "up"}, headers=good)
+    assert r.json()["stored"] is True
+    out = capsys.readouterr().out
+    records = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
+    assert [(r["log"], r.get("endpoint"), r.get("auth")) for r in records] == [
+        ("requests", "/v1/search", "keyed"),
+        ("requests", "/v1/ask/stream", "keyed"),
+        ("requests", "/v1/ask", "public"),
+        ("feedback", None, None),
+    ]
+    assert all(r["schema"] == SCHEMA for r in records)
+    assert records[0]["query"] == QUERY
+    assert KEY not in out
+    assert not log_dir.exists()
+
+
+def test_stdout_sink_needs_no_log_dir(
+    settings: Settings, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stdout = settings.model_copy(update={"serve_log_sink": "stdout", "serve_log_dir": None})
+    c = client(stdout)
+    capsys.readouterr()
+    assert c.post("/v1/search", json={"query": QUERY}).status_code == 200
+    (line,) = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("{")]
+    assert json.loads(line)["endpoint"] == "/v1/search"
+
+
+def test_stdout_sink_failure_never_fails_a_request(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Broken:
+        def write(self, text: str) -> int:
+            raise OSError("stdout closed")
+
+        def flush(self) -> None:
+            pass
+
+    stdout = settings.model_copy(update={"serve_log_sink": "stdout"})
+    c = client(stdout)
+    monkeypatch.setattr("sys.stdout", _Broken())
+    assert c.post("/v1/search", json={"query": QUERY}).status_code == 200
+    r = c.post("/v1/feedback", json={"request_id": "a", "rating": "up"})
+    assert (r.status_code, r.json()["stored"]) == (202, False)
+
+
+def test_stream_budget_error_comes_after_the_passages(settings: Settings) -> None:
+    stream = FakeStreamLLM(pieces=[], error=LLMBudgetExhausted())
+    r = client(settings, streaming_llm=stream).post("/v1/ask/stream", json={"query": QUERY})
+    events = parse_sse(r.text)
+    assert [name for name, _ in events] == ["meta", "passages", "error"]
+    assert events[1][1]["passages"]  # the user still sees sources
+    assert (events[-1][1]["status"], events[-1][1]["error"]["code"]) == (
+        503,
+        "llm_budget_exhausted",
+    )
+    log = request_logs(settings)[-1]
+    assert (log["status"], log["error"]) == (503, "llm_budget_exhausted")
 
 
 def test_log_dir_none_disables_request_logs(settings: Settings) -> None:

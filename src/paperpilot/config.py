@@ -114,6 +114,17 @@ class Settings(BaseSettings):
     # Threads for torch in the serving process; None keeps torch's default.
     serve_torch_threads: int | None = Field(default=None, ge=1)
 
+    # Cloud deploy (Part 9).
+    # Where request and feedback log lines go: "file" (JSONL files in serve_log_dir) or "stdout"
+    # (one JSON line each; serve_log_dir is then not used, e.g. on Cloud Run).
+    serve_log_sink: Literal["file", "stdout"] = "file"
+    # Answers per client per hour; 0: no limit. Read and validated only (not enforced yet).
+    serve_answers_per_client_hour: int = Field(default=0, ge=0)
+    # Answers per day for the whole service; 0: no limit. Read and validated only (not enforced).
+    serve_answer_budget_per_day: int = Field(default=0, ge=0)
+    # Header holding the client IP (e.g. X-Forwarded-For); "": the socket peer. Not used yet.
+    serve_client_ip_header: str = ""
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
@@ -171,10 +182,16 @@ class Settings(BaseSettings):
                 return None
         return value
 
-    @field_validator("serve_log_dir", mode="before")
+    @field_validator(
+        "serve_log_dir",
+        "serve_log_sink",
+        "serve_answers_per_client_hour",
+        "serve_answer_budget_per_day",
+        mode="before",
+    )
     @classmethod
     def _empty_is_default(cls, value: Any, info: ValidationInfo) -> Any:
-        """An empty `PAPERPILOT_SERVE_LOG_DIR=` keeps the default log folder."""
+        """An empty `PAPERPILOT_X=` (e.g. a compose pass-through) keeps the field's default."""
         if isinstance(value, str) and not value.strip():
             assert info.field_name is not None
             return cls.model_fields[info.field_name].default

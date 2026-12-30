@@ -347,6 +347,12 @@
         setStatus("Done.");
       } else if (name === "error") {
         finished = true;
+        if (data.error.code === "llm_budget_exhausted") {
+          // the passages above were already sent: search still works
+          showError("Answers are paused for now (the LLM budget is used up). Search still works.");
+          setStatus("Answers paused.");
+          return;
+        }
         showError(`${data.error.code}: ${data.error.message} (request ${data.error.request_id})`);
         setStatus("Failed.");
       }

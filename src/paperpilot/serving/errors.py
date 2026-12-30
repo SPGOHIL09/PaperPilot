@@ -40,6 +40,14 @@ class LLMRateLimited(_FixedError):
     STATUS, CODE, DEFAULT = 429, "llm_rate_limited", "the LLM provider is rate limiting us"
 
 
+class LLMBudgetExhausted(_FixedError):
+    STATUS, CODE, DEFAULT = (
+        503,
+        "llm_budget_exhausted",
+        "answers are paused: the LLM provider's budget or quota is used up",
+    )
+
+
 class Busy(_FixedError):
     STATUS, CODE, DEFAULT = 429, "busy", "too many answers in progress; retry shortly"
 

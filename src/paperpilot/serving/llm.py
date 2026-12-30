@@ -20,6 +20,7 @@ from paperpilot.evaluation.llm import LLMClient, LLMRequest
 from paperpilot.serving.errors import (
     ContextTooLong,
     LLMBadReply,
+    LLMBudgetExhausted,
     LLMRateLimited,
     LLMTimeout,
     LLMUnavailable,
@@ -40,6 +41,8 @@ _UNAVAILABLE = {
     "PermissionDeniedError",
     "NotFoundError",
 }
+# A 403 / PermissionDeniedError whose text has one of these is a used-up budget, not a bad key.
+_BUDGET_WORDS = ("budget", "spending limit", "insufficient", "quota", "balance", "billing")
 
 
 def llm_options(settings: Settings) -> dict[str, Any]:
@@ -66,6 +69,11 @@ def map_error(exc: Exception, secrets: Iterable[str] = ()) -> ServingError:
     msg = redact(f"{name}: {exc}", secrets, limit=MAX_MESSAGE)
     if name == "ContextWindowExceededError":
         return ContextTooLong(msg)
+    if status == 402 or (
+        (status == 403 or name == "PermissionDeniedError")
+        and any(word in str(exc).lower() for word in _BUDGET_WORDS)
+    ):
+        return LLMBudgetExhausted(msg)
     if name == "RateLimitError" or status == 429:
         return LLMRateLimited(msg)
     if name in _TIMEOUT or isinstance(exc, TimeoutError) or status in (408, 504):

@@ -1,18 +1,24 @@
 """JSONL logs of the API (schema "serve-log-v1"): one line per query request, one per feedback.
 
 Files: `serve_log_dir/requests-YYYYMMDD.jsonl` (UTC date) and `serve_log_dir/feedback.jsonl`.
-`serve_log_dir=None` disables both. With `serve_log_queries=False` the query (and a feedback
-comment) is replaced by its length. Appends are serialised by a lock; a failure to write is
-logged as a warning and never fails the request.
+`serve_log_dir=None` disables both. With `serve_log_sink="stdout"` each record is instead one
+JSON line on stdout (flushed; with a `log` field, "requests" or "feedback"), and `serve_log_dir`
+is not used. With `serve_log_queries=False` the query (and a feedback comment) is replaced by its
+length. Appends are serialised by a lock; a failure to write is logged as a warning and never
+fails the request.
+
+A request record's `auth` is "bench" (the request id starts with "bench-"), "keyed" (a valid
+API key was presented) or "public". No API key, client IP or answer text is ever logged.
 """
 
 import json
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from paperpilot.config import Settings
 from paperpilot.serving.schemas import (
@@ -27,6 +33,17 @@ log = logging.getLogger(__name__)
 
 SCHEMA = "serve-log-v1"
 FEEDBACK_FILE = "feedback.jsonl"
+BENCH_PREFIX = "bench-"
+
+AuthClass = Literal["public", "keyed", "bench"]
+Sink = Literal["file", "stdout"]
+
+
+def auth_class(request_id: str, keyed: bool) -> AuthClass:
+    """ "bench" for a `bench-` request id, else "keyed" with a valid API key, else "public"."""
+    if request_id.startswith(BENCH_PREFIX):
+        return "bench"
+    return "keyed" if keyed else "public"
 
 
 def requests_file(day: datetime) -> str:
@@ -39,19 +56,21 @@ class RequestLog:
         log_dir: Path | None,
         log_queries: bool = True,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sink: Sink = "file",
     ) -> None:
         self.log_dir = log_dir
         self.log_queries = log_queries
+        self.sink = sink
         self._now = now
         self._lock = threading.Lock()
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "RequestLog":
-        return cls(settings.serve_log_dir, settings.serve_log_queries)
+        return cls(settings.serve_log_dir, settings.serve_log_queries, sink=settings.serve_log_sink)
 
     @property
     def enabled(self) -> bool:
-        return self.log_dir is not None
+        return self.sink == "stdout" or self.log_dir is not None
 
     # ----- records -----
 
@@ -65,9 +84,11 @@ class RequestLog:
         response: SearchResponse | AskResponse | None = None,
         error_code: str | None = None,
         info: ModelsResponse | None = None,
+        auth: AuthClass | None = None,
     ) -> bool:
-        """Append one request record; True when it was written."""
-        if self.log_dir is None:
+        """Append one request record; True when it was written. `auth` None: "bench" or
+        "public" from the request id (see `auth_class`)."""
+        if not self.enabled:
             return False
         try:
             now = self._now()
@@ -78,6 +99,7 @@ class RequestLog:
                 "endpoint": endpoint,
                 "status": status,
                 "error": error_code,
+                "auth": auth or auth_class(request_id, keyed=False),
             }
             if req is not None:
                 record.update(self._text("query", req.query))
@@ -98,7 +120,7 @@ class RequestLog:
 
     def feedback(self, req: FeedbackRequest, request_id: str) -> bool:
         """Append one feedback record; True when it was written."""
-        if self.log_dir is None:
+        if not self.enabled:
             return False
         record: dict[str, Any] = {
             "schema": SCHEMA,
@@ -121,6 +143,9 @@ class RequestLog:
         return out
 
     def _append(self, filename: str, record: dict[str, Any]) -> bool:
+        if self.sink == "stdout":
+            log_name = "feedback" if filename == FEEDBACK_FILE else "requests"
+            return self._print({**record, "log": log_name})
         assert self.log_dir is not None
         line = json.dumps(record, ensure_ascii=False) + "\n"
         try:
@@ -130,6 +155,18 @@ class RequestLog:
                     f.write(line)
         except Exception:
             log.warning("could not write %s in %s", filename, self.log_dir, exc_info=True)
+            return False
+        return True
+
+    def _print(self, record: dict[str, Any]) -> bool:
+        """One JSON line on stdout (ASCII-escaped, so a line is always one line), flushed."""
+        line = json.dumps(record) + "\n"
+        try:
+            with self._lock:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+        except Exception:
+            log.warning("could not write a log line to stdout", exc_info=True)
             return False
         return True
 

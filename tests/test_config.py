@@ -149,6 +149,49 @@ def test_empty_log_dir_keeps_the_default(monkeypatch: pytest.MonkeyPatch) -> Non
     assert Settings(_env_file=None).serve_log_dir == Path("/logs")
 
 
+def test_part9_serving_defaults() -> None:
+    s = Settings(_env_file=None)
+    assert s.serve_log_sink == "file"
+    assert s.serve_answers_per_client_hour == 0
+    assert s.serve_answer_budget_per_day == 0
+    assert s.serve_client_ip_header == ""
+
+
+def test_part9_serving_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PAPERPILOT_SERVE_LOG_SINK", "stdout")
+    monkeypatch.setenv("PAPERPILOT_SERVE_ANSWERS_PER_CLIENT_HOUR", "20")
+    monkeypatch.setenv("PAPERPILOT_SERVE_ANSWER_BUDGET_PER_DAY", "500")
+    monkeypatch.setenv("PAPERPILOT_SERVE_CLIENT_IP_HEADER", "X-Forwarded-For")
+    s = Settings(_env_file=None)
+    assert s.serve_log_sink == "stdout"
+    assert (s.serve_answers_per_client_hour, s.serve_answer_budget_per_day) == (20, 500)
+    assert s.serve_client_ip_header == "X-Forwarded-For"
+
+
+@pytest.mark.parametrize(
+    "field", ["serve_log_sink", "serve_answers_per_client_hour", "serve_answer_budget_per_day"]
+)
+def test_part9_empty_env_keeps_the_default(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    monkeypatch.setenv(f"PAPERPILOT_{field.upper()}", "")
+    s = Settings(_env_file=None)
+    assert getattr(s, field) == Settings.model_fields[field].default
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("serve_log_sink", "syslog"),
+        ("serve_log_sink", "STDOUT"),
+        ("serve_answers_per_client_hour", -1),
+        ("serve_answer_budget_per_day", -5),
+        ("serve_answers_per_client_hour", "many"),
+    ],
+)
+def test_part9_invalid_values_are_rejected(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})
+
+
 def test_set_values_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PAPERPILOT_SERVE_API_KEY", "k")
     monkeypatch.setenv("PAPERPILOT_LLM_API_BASE", "http://host:11434")

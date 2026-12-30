@@ -192,6 +192,22 @@ class ContextWindowExceededError(Exception):
     pass
 
 
+class AuthenticationError(Exception):
+    pass
+
+
+class PermissionDeniedError(Exception):
+    pass
+
+
+class TextStatusError(Exception):
+    """A provider error with a status code and its own message."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 @pytest.mark.parametrize(
     ("exc", "cls", "status", "code"),
     [
@@ -211,6 +227,46 @@ def test_map_error(exc: Exception, cls: type, status: int, code: str) -> None:
     assert isinstance(err, cls)
     assert (err.status, err.code) == (status, code)
     assert err.message
+
+
+BUDGET = (errors.LLMBudgetExhausted, 503, "llm_budget_exhausted")
+UNAVAILABLE = (errors.LLMUnavailable, 503, "llm_unavailable")
+BAD_REPLY = (errors.LLMBadReply, 502, "llm_bad_reply")
+RATE_LIMITED = (errors.LLMRateLimited, 429, "llm_rate_limited")
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (StatusError(402), BUDGET),
+        (TextStatusError(402, "payment required"), BUDGET),
+        (TextStatusError(403, "Spending Limit reached for this key"), BUDGET),
+        (TextStatusError(403, "Insufficient balance"), BUDGET),
+        (TextStatusError(403, "monthly QUOTA exceeded"), BUDGET),
+        (TextStatusError(403, "check your billing details"), BUDGET),
+        (PermissionDeniedError("budget exhausted"), BUDGET),
+        (TextStatusError(403, "forbidden"), BAD_REPLY),  # a bare status, as before
+        (PermissionDeniedError("not allowed for this model"), UNAVAILABLE),
+        (StatusError(403), BAD_REPLY),
+        (AuthenticationError("invalid key, check your balance"), UNAVAILABLE),  # 401 by name
+        (TextStatusError(401, "invalid api key"), BAD_REPLY),
+        (TextStatusError(429, "quota exceeded"), RATE_LIMITED),
+        (RateLimitError("insufficient quota"), RATE_LIMITED),
+    ],
+)
+def test_map_error_budget(exc: Exception, expected: tuple[type, int, str]) -> None:
+    cls, status, code = expected
+    err = map_error(exc)
+    assert isinstance(err, cls)
+    assert (err.status, err.code) == (status, code)
+
+
+def test_budget_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _patch(monkeypatch, [StatusError(402), ["never"]])
+    client, _ = _client(retries=2)
+    with pytest.raises(errors.LLMBudgetExhausted):
+        list(client.stream(REQ))
+    assert len(calls) == 1
 
 
 def test_map_error_passes_serving_errors_through() -> None:
@@ -234,6 +290,7 @@ def test_error_classes() -> None:
         errors.LLMTimeout: (504, "llm_timeout"),
         errors.LLMBadReply: (502, "llm_bad_reply"),
         errors.LLMRateLimited: (429, "llm_rate_limited"),
+        errors.LLMBudgetExhausted: (503, "llm_budget_exhausted"),
         errors.Busy: (429, "busy"),
         errors.ContextTooLong: (422, "context_too_long"),
         errors.UnknownPaper: (404, "unknown_paper"),

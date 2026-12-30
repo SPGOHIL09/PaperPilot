@@ -46,7 +46,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from paperpilot.config import Settings, get_settings
 from paperpilot.serving.errors import Internal, NotReady, ServingError, Unauthorized
 from paperpilot.serving.redact import install_log_redaction, secrets_of
-from paperpilot.serving.requestlog import RequestLog
+from paperpilot.serving.requestlog import AuthClass, RequestLog, auth_class
 from paperpilot.serving.schemas import (
     AskRequest,
     AskResponse,
@@ -136,11 +136,19 @@ _api_key = APIKeyHeader(name=API_KEY_HEADER, auto_error=False)
 
 
 def require_api_key(request: Request, key: Annotated[str | None, Depends(_api_key)]) -> None:
+    """401 unless the configured key was sent; a match sets `request.state.keyed` (the log's
+    `auth`). Without a configured key every request passes and none is "keyed"."""
     expected = request.app.state.settings.serve_api_key
     if expected is None:
         return
     if key is None or not hmac.compare_digest(key.encode(), expected.get_secret_value().encode()):
         raise Unauthorized()
+    request.state.keyed = True
+
+
+def request_auth(request: Request) -> AuthClass:
+    """The request log's `auth` class of this request (see `requestlog.auth_class`)."""
+    return auth_class(request_id(request), getattr(request.state, "keyed", False) is True)
 
 
 ServiceDep = Annotated[ServingService, Depends(get_service)]
@@ -160,7 +168,11 @@ _END = object()
 
 
 async def sse_events(
-    service: ServingService, req: AskRequest, rid: str, requestlog: RequestLog
+    service: ServingService,
+    req: AskRequest,
+    rid: str,
+    requestlog: RequestLog,
+    auth: AuthClass | None = None,
 ) -> AsyncGenerator[ServerSentEvent, None]:
     """The service's ask events as SSE events, each pulled from the sync generator in the
     threadpool. On exit (end, error, cancellation, `aclose()`) the sync generator is closed in
@@ -196,6 +208,7 @@ async def sse_events(
             response=response,
             error_code=code,
             info=service.info,
+            auth=auth,
         )
 
 
@@ -241,6 +254,7 @@ def _log_failure(request: Request, status: int, code: str) -> None:
         req=getattr(request.state, "log_req", None),
         error_code=code,
         info=service.info if service is not None else None,
+        auth=request_auth(request),
     )
 
 
@@ -367,7 +381,7 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
         resp = svc.search(req, rid)
         requestlog.request(
             endpoint="/v1/search", status=200, request_id=rid, req=req, response=resp,
-            info=svc.info,
+            info=svc.info, auth=request_auth(request),
         )  # fmt: skip
         return resp
 
@@ -386,7 +400,7 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
         resp = svc.ask(req, rid)
         requestlog.request(
             endpoint="/v1/ask", status=200, request_id=rid, req=req, response=resp,
-            info=svc.info,
+            info=svc.info, auth=request_auth(request),
         )  # fmt: skip
         return resp
 
@@ -406,7 +420,9 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
     ) -> AsyncIterator[ServerSentEvent]:
         """`/v1/ask` as server-sent events: `meta`, `passages`, `token`*, then `answer`, or an
         `error` event (with status and code) if generation fails after the stream opened."""
-        guard.stream = stream = sse_events(svc, req, request_id(request), requestlog)
+        guard.stream = stream = sse_events(
+            svc, req, request_id(request), requestlog, request_auth(request)
+        )
         async for event in stream:
             yield event
 
