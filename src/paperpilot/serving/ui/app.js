@@ -5,6 +5,7 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const MAX_K = 50;
+  const PAUSED = "Answers are paused for now (the LLM budget is used up). Search still works.";
 
   const state = {
     apiKey: "", // memory only: never written to storage
@@ -51,14 +52,50 @@
     return h;
   }
 
-  async function errorText(resp) {
+  async function readError(resp) {
+    // {code, text}: the error body's code (or null) and a line for the user
+    const retry = parseInt(resp.headers.get("Retry-After") || "", 10);
+    const wait = Number.isInteger(retry) && retry > 0 ? ` Try again in ${retry} s.` : "";
+    let code = null;
+    let text = `HTTP ${resp.status}`;
     try {
       const body = await resp.json();
-      if (body && body.error) return `${body.error.code}: ${body.error.message}`;
+      if (body && body.error) {
+        code = body.error.code;
+        text = `${body.error.code}: ${body.error.message}`;
+      }
     } catch (_) {
       /* not JSON */
     }
-    return `HTTP ${resp.status}`;
+    if (code === "rate_limited") text = `Too many requests from your network.${wait}`;
+    else if (code === "answer_budget_exhausted")
+      text = `Answers are paused: today's answer budget is used up.${wait} Search still works.`;
+    else if (code === "llm_budget_exhausted") text = PAUSED;
+    else if (code === "unauthorized") text = "This needs a valid API key (see API key below).";
+    return { code, text };
+  }
+
+  async function errorText(resp) {
+    return (await readError(resp)).text;
+  }
+
+  function promptForKey(text) {
+    showError(text);
+    $("key-panel").open = true;
+    $("api-key").focus();
+  }
+
+  function keyFromFragment() {
+    // #key=<key>: kept in memory only, then removed from the address bar (never sent anywhere
+    // but the X-API-Key header, never written to the page)
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const key = params.get("key");
+    if (key === null) return;
+    history.replaceState(history.state, "", window.location.pathname + window.location.search);
+    if (key) {
+      state.apiKey = key;
+      $("key-note").textContent = "A key was read from the link (kept in this page's memory only).";
+    }
   }
 
   // ---------- status, errors, timing ----------
@@ -69,6 +106,12 @@
 
   function showError(text) {
     const box = $("error");
+    box.textContent = text;
+    box.hidden = false;
+  }
+
+  function showWarning(text) {
+    const box = $("warning");
     box.textContent = text;
     box.hidden = false;
   }
@@ -127,8 +170,12 @@
       rerank.checked = false;
       rerank.disabled = true;
     }
+    $("log-notice").hidden = info.public_search !== true;
+    if (info.public_search === true && !state.apiKey) {
+      $("key-note").textContent = "Search works without a key; Ask needs one (or a link ending in #key=...).";
+    }
     if (info.llm.reachable === false) {
-      setStatus("Warning: the LLM was not reachable when the server started; answers may fail.");
+      showWarning("Warning: the LLM was not reachable when the server started; answers may fail.");
     }
   }
 
@@ -279,6 +326,8 @@
   function resetAnswer() {
     $("error").hidden = true;
     $("error").textContent = "";
+    $("warning").hidden = true;
+    $("warning").textContent = "";
     $("abstained").hidden = true;
     $("invalid").hidden = true;
     $("timing").textContent = "";
@@ -302,13 +351,20 @@
 
   function setBusy(busy) {
     $("submit").disabled = busy;
+    $("search").disabled = busy;
     $("stop").disabled = !busy;
     $("answer").setAttribute("aria-busy", busy ? "true" : "false");
   }
 
   async function ask(query) {
     resetAnswer();
+    if (!state.apiKey && state.models && state.models.public_search === true) {
+      // search is open, answers are not: ask for the key before sending anything
+      promptForKey("Ask needs an API key: enter it below, or use Search only.");
+      return;
+    }
     setBusy(true);
+    document.body.dataset.asked = "1";
     setStatus("Retrieving passages...");
     const controller = new AbortController();
     state.controller = controller;
@@ -349,7 +405,7 @@
         finished = true;
         if (data.error.code === "llm_budget_exhausted") {
           // the passages above were already sent: search still works
-          showError("Answers are paused for now (the LLM budget is used up). Search still works.");
+          showError(PAUSED);
           setStatus("Answers paused.");
           return;
         }
@@ -366,8 +422,10 @@
         signal: controller.signal,
       });
       if (!resp.ok || !resp.body) {
-        showError(await errorText(resp));
-        setStatus("Failed.");
+        const err = await readError(resp);
+        if (err.code === "unauthorized") promptForKey(err.text);
+        else showError(err.text);
+        setStatus(err.code && err.code.endsWith("budget_exhausted") ? "Answers paused." : "Failed.");
         return;
       }
       const parser = createSSEParser(onEvent);
@@ -393,6 +451,38 @@
       }
     } finally {
       state.controller = null;
+      setBusy(false);
+    }
+  }
+
+  async function search(query) {
+    // retrieval only: no key needed when the server reports public_search
+    resetAnswer();
+    setBusy(true);
+    document.body.dataset.asked = "1";
+    setStatus("Searching...");
+    const t0 = performance.now();
+    try {
+      const resp = await fetch("v1/search", {
+        method: "POST",
+        headers: headers(true),
+        body: JSON.stringify(buildRequest(query)),
+      });
+      if (!resp.ok) {
+        const err = await readError(resp);
+        if (err.code === "unauthorized") promptForKey(err.text);
+        else showError(err.text);
+        setStatus("Failed.");
+        return;
+      }
+      const body = await resp.json();
+      renderPassages(body.passages);
+      $("timing").textContent = `Total ${fmtMs(performance.now() - t0)} (server: ${fmtMs(body.timings.total_ms)})`;
+      setStatus(body.passages.length ? "Passages only (no generated answer)." : "No passages found.");
+    } catch (err) {
+      showError(`Request failed: ${err}`);
+      setStatus("Failed.");
+    } finally {
       setBusy(false);
     }
   }
@@ -425,16 +515,27 @@
 
   // ---------- wiring ----------
 
+  function questionOrWarn() {
+    const query = $("question").value.trim();
+    if (!query) {
+      showError("Type a question first.");
+      $("question").focus();
+    }
+    return query;
+  }
+
   function init() {
+    keyFromFragment();
+    // a #key= link pasted into an open tab changes only the fragment: no page load
+    window.addEventListener("hashchange", keyFromFragment);
     $("ask-form").addEventListener("submit", (ev) => {
       ev.preventDefault();
-      const query = $("question").value.trim();
-      if (!query) {
-        showError("Type a question first.");
-        $("question").focus();
-        return;
-      }
-      ask(query);
+      const query = questionOrWarn();
+      if (query) ask(query);
+    });
+    $("search").addEventListener("click", () => {
+      const query = questionOrWarn();
+      if (query) search(query);
     });
     $("question").addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
@@ -464,4 +565,24 @@
   }
 
   init();
+
+  // ---------- theme toggle (memory only: follows the system until toggled) ----------
+  (function theme() {
+    const btn = document.getElementById("theme-toggle");
+    if (!btn) return;
+    const root = document.documentElement;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const current = () => root.dataset.theme || (mq.matches ? "light" : "dark");
+    const label = () => {
+      btn.setAttribute("aria-label", current() === "dark" ? "Switch to light theme" : "Switch to dark theme");
+      const tl = btn.querySelector(".theme-label");
+      if (tl) tl.textContent = current() === "dark" ? "Light" : "Dark";
+    };
+    btn.addEventListener("click", () => {
+      root.dataset.theme = current() === "dark" ? "light" : "dark";
+      label();
+    });
+    mq.addEventListener("change", label);
+    label();
+  })();
 })();
