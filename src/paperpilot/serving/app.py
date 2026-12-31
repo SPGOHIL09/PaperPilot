@@ -424,13 +424,16 @@ def create_app(settings: Settings | None = None, service: ServingService | None 
     app.state.requestlog = RequestLog.from_settings(settings)
     app.state.limiter = RateLimiter()
     install_log_redaction(secrets_of(settings))
-    per_client_limits = settings.serve_answers_per_client_hour > 0 or any(
-        r.per_client for r in search_rules(settings)
+    # Search limits count only unkeyed callers (public search, or an API without a key); the
+    # answer limit counts keyed callers too.
+    unkeyed_search = settings.serve_public_search or settings.serve_api_key is None
+    per_client_limits = settings.serve_answers_per_client_hour > 0 or (
+        unkeyed_search and any(r.per_client for r in search_rules(settings))
     )
-    if settings.serve_public_search and per_client_limits and not settings.serve_client_ip_header:
+    if per_client_limits and not settings.serve_client_ip_header:
         log.warning(
-            "public search with per-client limits but no serve_client_ip_header: behind a proxy "
-            "(e.g. Cloud Run) every visitor is the same client and shares one limit"
+            "per-client limits but no serve_client_ip_header: behind a proxy (e.g. Cloud Run) "
+            "every caller is the same client and shares one limit"
         )
 
     if settings.serve_cors_origins:
@@ -609,7 +612,11 @@ def run_api(
 
 def openapi_json() -> str:
     """The OpenAPI schema as stable JSON (sorted keys); nothing is loaded."""
-    schema = create_app(Settings(serve_cors_origins=[], serve_log_dir=None)).openapi()
+    schema = create_app(
+        Settings(  # type: ignore[call-arg]
+            _env_file=None, serve_cors_origins=[], serve_log_dir=None, serve_public_search=False
+        )
+    ).openapi()
     return json.dumps(schema, indent=2, sort_keys=True) + "\n"
 
 

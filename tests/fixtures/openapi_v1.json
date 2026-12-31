@@ -372,6 +372,28 @@
           "app": {
             "$ref": "#/components/schemas/AppInfo"
           },
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Sha256"
+          },
+          "cpus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          },
           "device": {
             "title": "Device",
             "type": "string"

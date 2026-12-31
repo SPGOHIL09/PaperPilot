@@ -5,16 +5,21 @@ process can open at a time; containers use a Qdrant server instead. `push_collec
 stored vectors (no re-embedding) and writes a manifest into the collection metadata, the server
 equivalent of the `manifest.json` next to an embedded index (see `indexing.retrievers`).
 `selfcheck` re-embeds a few stored points to catch a model that does not match the index.
+`wait_indexed` polls a pushed collection until Qdrant reports the HNSW build finished.
 """
 
 import random
+import time
 import warnings
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import httpx
 import numpy as np
 from pydantic import SecretStr
 from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import ApiException
 
 from paperpilot.indexing.embed import Encoder
 from paperpilot.indexing.schema import Chunk
@@ -25,6 +30,10 @@ DEFAULT_TIMEOUT = 10  # seconds per request to the server
 VERIFY_SAMPLE = 32  # points compared between source and target after a push
 SELFCHECK_N = 16  # stored points re-embedded by `selfcheck`
 SELFCHECK_MIN_COS = 0.999  # the lowest cosine accepted between a stored and a re-embedded vector
+# `push-index --wait-indexed`: how long to poll for the HNSW build (a bound, not a rule; the
+# free Qdrant Cloud cluster's build time is unknown) and how often.
+WAIT_INDEXED_TIMEOUT_S = 3600.0
+WAIT_INDEXED_INTERVAL_S = 10.0
 
 
 # HNSW build settings of the served collection. Qdrant's defaults (m=16, ef_construct=100) missed
@@ -177,6 +186,91 @@ def push_collection(
         "dim": dim,
         "verified_sample": len(sample),
     }
+
+
+class IndexWaitTimeout(PushError):
+    """The collection did not report itself indexed before the wait's timeout."""
+
+
+# Errors of a server that is briefly unreachable or answers badly: `wait_indexed` retries them.
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
+    ApiException,
+    httpx.HTTPError,
+    ConnectionError,
+    TimeoutError,
+)
+
+
+def collection_state(client: QdrantClient, collection: str) -> dict[str, Any]:
+    """{status, optimizer_status, optimizer_error, points, indexed_vectors} of a collection as
+    Qdrant reports it (statuses as their string values; `optimizer_error` is Qdrant's error
+    text, None when the optimizer is ok)."""
+    info = client.get_collection(collection)
+    optimizer = info.optimizer_status
+    error = getattr(optimizer, "error", None)
+    return {
+        "status": str(getattr(info.status, "value", info.status)),
+        "optimizer_status": "error"
+        if error is not None
+        else str(getattr(optimizer, "value", optimizer)),
+        "optimizer_error": None if error is None else str(error),
+        "points": info.points_count,
+        "indexed_vectors": info.indexed_vectors_count,
+    }
+
+
+def wait_indexed(
+    client: QdrantClient,
+    collection: str,
+    timeout_s: float = WAIT_INDEXED_TIMEOUT_S,
+    interval_s: float = WAIT_INDEXED_INTERVAL_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Poll the collection until Qdrant reports it indexed: status `green` (no optimisation
+    running or pending, so the HNSW build is done) with the optimizer `ok`. Returns the last
+    state plus `waited_s`, `polls`, `transient_errors` (failed polls, retried) and `nudged`.
+
+    `grey` means optimisations wait for the next update (e.g. after a server restart): the first
+    time it is seen, an empty `update_collection(optimizers_config=OptimizersConfigDiff())`
+    triggers them (`nudged`), then polling goes on. A transient error (`TRANSIENT_ERRORS`) is
+    retried until the timeout. IndexWaitTimeout after `timeout_s` (with the last state or
+    error), PushError for status `red`.
+
+    `indexed_vectors` is reported, not required to equal `points`: Qdrant builds no HNSW graph
+    for segments below its indexing threshold, so the two may legitimately differ."""
+    start = clock()
+    polls = transient = 0
+    nudged = False
+    state: dict[str, Any] | None = None
+    last_error = ""
+    while True:
+        polls += 1
+        try:
+            state = collection_state(client, collection)
+            if state["status"] == "grey" and not nudged:
+                client.update_collection(
+                    collection, optimizers_config=models.OptimizersConfigDiff()
+                )
+                nudged = True
+        except TRANSIENT_ERRORS as e:
+            transient += 1
+            last_error = f"{type(e).__name__}: {e}"
+        waited = round(clock() - start, 3)
+        if state is not None and state["status"] == "red":
+            raise PushError(f"collection {collection!r} is red (failed): {state}")
+        if state is not None and state["status"] == "green" and state["optimizer_status"] == "ok":
+            return {
+                **state, "waited_s": waited, "polls": polls, "transient_errors": transient,
+                "nudged": nudged,
+            }  # fmt: skip
+        if waited >= timeout_s:
+            raise IndexWaitTimeout(
+                f"collection {collection!r} not indexed after {waited} s ({polls} polls, "
+                f"{transient} transient errors{', last: ' + last_error if last_error else ''}): "
+                f"{state}"
+            )
+        sleep(interval_s)
 
 
 def _verify_sample(

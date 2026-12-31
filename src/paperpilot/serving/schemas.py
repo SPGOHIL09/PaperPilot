@@ -250,3 +250,9 @@ class ModelsResponse(BaseModel):
     # True: POST /v1/search works without X-API-Key (serve_public_search); the other query
     # endpoints still need it when the API has a key.
     public_search: bool = False
+    # CPUs the container may use (cgroup quota, else the machine's count); torch_threads is
+    # capped at it. None: not reported.
+    cpus: int | None = None
+    # sha256 of the served bundle's bundle.json (the manifest, which lists every file's sha256;
+    # the files are verified by `serve fetch`, not at startup); None: not served from a bundle.
+    bundle_sha256: str | None = None

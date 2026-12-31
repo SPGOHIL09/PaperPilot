@@ -10,7 +10,11 @@
    configs/release.json raises with `serve_strict` (else a warning). When the served name is
    the release's and no expected digest is set, the release's sha256 digest becomes the
    expected digest (a stock hub retriever has none). `serve_torch_threads` caps torch's
-   threads before any model loads.
+   threads before any model loads, and no thread count (set or torch's default) exceeds the
+   container's CPU count (`utils.cpus.container_cpus`, Part 9; `cpus` in /v1/models). The
+   sha256 of the bundle's `bundle.json` (the manifest) is read once (`bundle_sha256`); the
+   files are verified by `serve fetch`, not here: with `serve_strict`, startup only checks
+   that each listed file exists with its listed size (`check_bundle_files`).
    `is_default` (label "default") means the released model; "candidate" an env override.
 1. **retriever**: embedded Qdrant (a folder) uses `indexing.pipeline.load_retriever`, the same
    object the CLI uses. A Qdrant server URL keeps the URL and the collection `papers` (base) or
@@ -62,7 +66,7 @@ from paperpilot.release.schema import SHA256_HEX, ReleaseError, file_sha256, loa
 from paperpilot.reranking import names as reranker_names
 from paperpilot.reranking.model import Reranker, load_reranker
 from paperpilot.serving import qdrant
-from paperpilot.serving.bundle import BUNDLE_JSON, BUNDLE_RELEASE, git_commit
+from paperpilot.serving.bundle import BUNDLE_JSON, BUNDLE_RELEASE, git_commit, sha256_file
 from paperpilot.serving.errors import NotReady
 from paperpilot.serving.llm import RateLimitedLLM, RateLimiter, StreamingLiteLLM
 from paperpilot.serving.redact import redact, secrets_of
@@ -77,6 +81,7 @@ from paperpilot.serving.schemas import (
     SelfCheck,
 )
 from paperpilot.serving.service import LRUAnswerCache, ServingService, llm_info, search_info
+from paperpilot.utils.cpus import container_cpus
 from paperpilot.utils.device import resolve_device
 
 log = logging.getLogger(__name__)
@@ -150,16 +155,26 @@ def _import_torch() -> Any | None:
     return importlib.import_module("torch")
 
 
-def apply_torch_threads(threads: int | None) -> int | None:
-    """Cap torch's intra-op threads at `threads` (None: torch's default); the effective count,
-    or None when torch is not installed."""
+def apply_torch_threads(threads: int | None, cpus: int | None = None) -> int | None:
+    """Cap torch's intra-op threads at `threads` (None: torch's default), and either at `cpus`
+    (the container's CPU count; None: no cap); the effective count, or None when torch is not
+    installed."""
     torch = _import_torch()
     if torch is None:
         if threads is not None:
             log.warning("serve_torch_threads=%d ignored: torch is not installed", threads)
         return None
-    if threads is not None:
-        torch.set_num_threads(threads)
+    wanted = threads if threads is not None else int(torch.get_num_threads())
+    if cpus is not None and wanted > cpus:
+        log.warning(
+            "torch threads capped at the container's %d CPUs (%s %d)",
+            cpus,
+            "serve_torch_threads" if threads is not None else "torch default",
+            wanted,
+        )
+        wanted = cpus
+    if threads is not None or wanted != torch.get_num_threads():
+        torch.set_num_threads(wanted)
     return int(torch.get_num_threads())
 
 
@@ -175,6 +190,54 @@ def release_path(settings: Settings) -> Path | None:
         if (root / BUNDLE_JSON).is_file() and (root / BUNDLE_RELEASE).is_file():
             return root / BUNDLE_RELEASE
     return settings.release_file
+
+
+def served_bundle_sha256(settings: Settings) -> str | None:
+    """The sha256 of the bundle's `bundle.json` (the manifest) when serving from a bundle (the
+    data folder sits in a folder holding it), else None. The manifest lists every file's sha256
+    and size, so its digest names the bundle (`serve bundle` and `serve fetch` print it as
+    `bundle_sha256`); the files themselves are verified against it by `serve fetch`, not at
+    startup (startup checks only that they exist with the listed sizes, `check_bundle_files`)."""
+    path = settings.data_dir.parent / BUNDLE_JSON
+    if not path.is_file():
+        return None
+    try:
+        return sha256_file(path)
+    except OSError as exc:
+        log.warning("cannot hash %s: %s", path, exc)
+        return None
+
+
+def check_bundle_files(settings: Settings) -> list[str]:
+    """Problems with the served bundle's files: each file `bundle.json` lists must exist with
+    the listed size (cheap: no hashing; `serve fetch` verified the sha256s). [] when not serving
+    from a bundle."""
+    path = settings.data_dir.parent / BUNDLE_JSON
+    if not path.is_file():
+        return []
+    try:
+        manifest = json.loads(path.read_text())
+        files = manifest["files"]
+        if not isinstance(files, dict):
+            raise TypeError("files is not an object")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [f"{path} is unreadable: {exc}"]
+    root = path.parent
+    missing: list[str] = []
+    wrong: list[str] = []
+    for rel, entry in files.items():
+        file = root / rel
+        size = entry.get("size") if isinstance(entry, dict) else None
+        if ".." in Path(rel).parts or Path(rel).is_absolute() or not file.is_file():
+            missing.append(rel)
+        elif file.stat().st_size != size:
+            wrong.append(rel)
+    problems = []
+    if missing:
+        problems.append(f"{len(missing)} files listed in {BUNDLE_JSON} are missing: {missing[:5]}")
+    if wrong:
+        problems.append(f"{len(wrong)} files differ in size from {BUNDLE_JSON}: {wrong[:5]}")
+    return problems
 
 
 @dataclass(frozen=True)
@@ -508,8 +571,14 @@ def load_service(settings: Settings) -> ServingService:
             or rel.expected_reranker,
         }
     )
-    torch_threads = apply_torch_threads(settings.serve_torch_threads)
+    cpus = container_cpus()
+    torch_threads = apply_torch_threads(settings.serve_torch_threads, cpus)
+    bundle_sha = served_bundle_sha256(settings)
     s = _Startup(settings)
+    if settings.serve_strict:
+        with s.step("bundle"):
+            for problem in check_bundle_files(settings):
+                s.fail("bundle", problem)
     server = qdrant.is_server(settings.qdrant_location)
 
     # 1. names and paths
@@ -637,6 +706,8 @@ def load_service(settings: Settings) -> ServingService:
             torch_threads=torch_threads,
             # applied: set, and torch installed (without torch the setting is ignored)
             torch_threads_set=None not in (torch_threads, settings.serve_torch_threads),
+            cpus=cpus,
+            bundle_sha256=bundle_sha,
         )
         service = ServingService(
             settings=settings,

@@ -3,19 +3,28 @@
 
 The stream check needs the events in the order `meta`, `passages`, `token`*, `answer` (no
 `error`), and at least one citation of the answer that resolves to a passage of the stream (same
-`n` and `chunk_id`). Also home of the small HTTP helpers that `bench` and `parity` share: the
-client (with `X-API-Key` when `serve_api_key` is set) and an SSE line parser.
+`n` and `chunk_id`). `Expectations` (Part 9, `serve smoke --expect-*`) adds one check per
+expected `/v1/models` field (commit, release, bundle sha256, points, ...).
+
+Also home of the small HTTP helpers that `bench` and `parity` share: the client (with
+`X-API-Key` when `serve_api_key` is set, and request ids `bench-<profile>-<nonce>-<n>`) and an
+SSE line parser.
 """
 
+import itertools
 import json
+import re
+import secrets
+import threading
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
 from paperpilot.config import Settings
+from paperpilot.serving.requestlog import BENCH_PREFIX
 from paperpilot.serving.schemas import (
     AskResponse,
     HealthResponse,
@@ -26,12 +35,50 @@ from paperpilot.serving.schemas import (
 )
 
 API_KEY_HEADER = "X-API-Key"
+REQUEST_ID_HEADER = "X-Request-ID"
+REQUEST_ID_MAX = 64  # the API keeps a client request id only if it matches [A-Za-z0-9_-]{8,64}
 DEFAULT_TIMEOUT_S = 120.0  # generous: a cold local LLM can take a while for its first answer
 SMOKE_QUERY = "What does LoRA train instead of the full pretrained weights?"
+SMOKE_PROFILE = "smoke"  # request ids `bench-smoke-<nonce>-<n>`
 STREAM_ORDER = ("meta", "passages", "token", "answer")
 
 
 # ---------- shared HTTP helpers ----------
+
+
+def bench_request_id(profile: str, n: int, nonce: str = "") -> str:
+    """`bench-<profile>-<nonce>-<n>` (`bench-<profile>-<n>` without a nonce): the request id of
+    the n-th request of a bench, parity or smoke run. The profile is cut (and characters
+    outside [A-Za-z0-9_-] replaced) so the id stays a valid request id; the API logs it as
+    `auth=bench` only with a valid key."""
+    suffix = f"-{nonce}-{n}" if nonce else f"-{n}"
+    room = REQUEST_ID_MAX - len(BENCH_PREFIX) - len(suffix)
+    safe = re.sub(r"[^A-Za-z0-9_-]", "-", profile)[:room] or "run"
+    return f"{BENCH_PREFIX}{safe}{suffix}"
+
+
+class RequestIds:
+    """An httpx request hook numbering every request `bench-<profile>-<nonce>-1`, `-2`, ... in
+    the `X-Request-ID` header (thread-safe: bench sends from a thread pool). The nonce (6 hex
+    characters, new per run) keeps the ids of two runs of the same profile apart in the logs."""
+
+    def __init__(self, profile: str, nonce: str | None = None) -> None:
+        self.profile = profile
+        self.nonce = secrets.token_hex(3) if nonce is None else nonce
+        self._n = itertools.count(1)
+        self._lock = threading.Lock()
+
+    def __call__(self, request: httpx.Request) -> None:
+        with self._lock:
+            n = next(self._n)
+        request.headers[REQUEST_ID_HEADER] = bench_request_id(self.profile, n, self.nonce)
+
+
+def install_request_ids(client: httpx.Client, profile: str, nonce: str | None = None) -> None:
+    """Make `client` send `bench-<profile>-<nonce>-<n>` request ids (see `RequestIds`)."""
+    hooks = client.event_hooks
+    hooks["request"] = [*hooks.get("request", []), RequestIds(profile, nonce)]
+    client.event_hooks = hooks
 
 
 def make_client(
@@ -39,14 +86,19 @@ def make_client(
     url: str,
     transport: httpx.BaseTransport | None = None,
     timeout: float = DEFAULT_TIMEOUT_S,
+    request_ids: str | None = None,
 ) -> httpx.Client:
-    """An httpx client on `url`, sending `X-API-Key` when `settings.serve_api_key` is set.
+    """An httpx client on `url`, sending `X-API-Key` when `settings.serve_api_key` is set, and
+    with `request_ids` (a profile) the request ids `bench-<profile>-<nonce>-<n>`.
 
     `transport` is for tests (`httpx.MockTransport`); httpx clients are thread-safe."""
     headers = {}
     if settings.serve_api_key is not None:
         headers[API_KEY_HEADER] = settings.serve_api_key.get_secret_value()
-    return httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport)
+    client = httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport)
+    if request_ids is not None:
+        install_request_ids(client, request_ids)
+    return client
 
 
 def iter_sse(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
@@ -137,26 +189,90 @@ def _get(client: httpx.Client, name: str, path: str, model: type[Any]) -> tuple[
     return SmokeCheck(name, True, "200"), body
 
 
+@dataclass(frozen=True)
+class Expectations:
+    """What `/v1/models` must report (Part 9 Q0, `serve smoke --expect-*`); None: not checked.
+    Each set field is one `expect_<field>` check."""
+
+    revision: str | None = None  # app.git_commit (the image's revision label)
+    release: str | None = None  # release.id
+    release_sha: str | None = None  # release.file_sha256
+    no_overrides: bool | None = None  # True: release.overrides is empty
+    reranker: str | None = None  # the reranker name, "none" for no reranker
+    points: int | None = None  # retriever.points
+    chunks_digest: str | None = None  # retriever.chunks_digest
+    bundle_sha: str | None = None  # bundle_sha256
+    public_search: bool | None = None  # public_search
+
+
+def _observed(models: ModelsResponse, name: str) -> Any:
+    release = models.release
+    if name == "revision":
+        return models.app.git_commit
+    if name == "release":
+        return release.id if release else None
+    if name == "release_sha":
+        return release.file_sha256 if release else None
+    if name == "no_overrides":
+        return (not release.overrides) if release else None  # no release file: not "none"
+    if name == "reranker":
+        return models.reranker.name if models.reranker else "none"
+    if name == "points":
+        return models.retriever.points
+    if name == "chunks_digest":
+        return models.retriever.chunks_digest
+    if name == "bundle_sha":
+        return models.bundle_sha256
+    if name == "public_search":
+        return models.public_search
+    raise KeyError(name)
+
+
+def check_expectations(models: ModelsResponse | None, expect: Expectations) -> list[SmokeCheck]:
+    """One `expect_<field>` check per set field of `expect` against the `/v1/models` body (all
+    fail without one)."""
+    checks = []
+    for f in fields(expect):
+        want = getattr(expect, f.name)
+        if want is None:
+            continue
+        name = f"expect_{f.name}"
+        if models is None:
+            checks.append(SmokeCheck(name, False, "no /v1/models body to check"))
+            continue
+        got = _observed(models, f.name)
+        passed = got == want
+        checks.append(
+            SmokeCheck(name, passed, f"{got!r}" if passed else f"expected {want!r}, got {got!r}")
+        )
+    return checks
+
+
 def run_smoke(
     settings: Settings,
     url: str,
     no_llm: bool = False,
     *,
     query: str = SMOKE_QUERY,
+    expect: Expectations | None = None,
     transport: httpx.BaseTransport | None = None,
     client: httpx.Client | None = None,
 ) -> list[SmokeCheck]:
-    """The C2 smoke checks against the API at `url`; every check runs (no early stop).
+    """The C2 smoke checks against the API at `url`, plus one check per `expect` field; every
+    check runs (no early stop). Requests carry the ids `bench-smoke-<nonce>-<n>`.
 
     `client` (tests, e.g. FastAPI's `TestClient`) replaces the client built from `url`; it is
-    used as given (its own headers) and not closed."""
+    used as given (its own headers and hooks) and not closed."""
+    expect = expect or Expectations()
     if client is not None:
-        return _checks(client, no_llm, query)
-    with make_client(settings, url, transport) as owned:
-        return _checks(owned, no_llm, query)
+        return _checks(client, no_llm, query, expect)
+    with make_client(settings, url, transport, request_ids=SMOKE_PROFILE) as owned:
+        return _checks(owned, no_llm, query, expect)
 
 
-def _checks(client: httpx.Client, no_llm: bool, query: str) -> list[SmokeCheck]:
+def _checks(
+    client: httpx.Client, no_llm: bool, query: str, expect: Expectations
+) -> list[SmokeCheck]:
     checks: list[SmokeCheck] = []
     check, _ = _get(client, "health", "/health", HealthResponse)
     checks.append(check)
@@ -168,6 +284,7 @@ def _checks(client: httpx.Client, no_llm: bool, query: str) -> list[SmokeCheck]:
             "models", True, f"retriever {models.retriever.name}, reranker {reranker}"
         )
     checks.append(check)
+    checks += check_expectations(models, expect)
     checks.append(_search(client, query))
     if not no_llm:
         checks.append(_stream(client, query))

@@ -562,9 +562,11 @@ def measure(
     ready_timeout_s: float | None = None,
     transport: httpx.BaseTransport | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    profile: str = "run",
 ) -> tuple[dict[str, Any], float | None]:
     """One measurement of `endpoint` (warm-up, then every concurrency level): (the run entry
-    of the bench JSON, the time to ready if polled). Nothing is written."""
+    of the bench JSON, the time to ready if polled). Nothing is written. Requests carry the
+    ids `bench-<profile>-<nonce>-<n>`."""
     if endpoint not in ENDPOINTS:
         raise ValueError(f"unknown endpoint {endpoint!r}; one of {', '.join(ENDPOINTS)}")
     levels_in = sorted(set(concurrency))
@@ -575,7 +577,7 @@ def measure(
     def body(query: str) -> dict[str, Any]:
         return {"query": query} | ({"mode": mode} if mode else {})
 
-    with make_client(settings, url, transport) as client:
+    with make_client(settings, url, transport, request_ids=profile) as client:
         ready_s = time_to_ready(client, ready_timeout_s) if ready_timeout_s is not None else None
         served = served_models(fetch_models(client))
         load_start = load_average()
@@ -694,7 +696,7 @@ def run_bench(
     with partial_marker(out, "bench", profile):
         run, ready_s = measure(
             settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
-            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock,
+            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock, profile=profile,
         )  # fmt: skip
         if out is None:
             previous = read_previous(metrics_path(settings, "bench", profile))

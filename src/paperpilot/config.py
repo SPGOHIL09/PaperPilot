@@ -142,6 +142,11 @@ class Settings(BaseSettings):
     # Header holding the client IP for the limits (e.g. X-Forwarded-For: its last entry); "":
     # the socket peer. Never logged. Stored stripped and lower-cased; must be a valid header name.
     serve_client_ip_header: str = ""
+    # The image repository CI's publish job pushes to and tags `sha-<short>` in
+    # (.github/workflows/ci.yml: ghcr.io/<owner, lower-cased>/paperpilot-api). `deploy
+    # verify-image` resolves the tag in THIS repository, whatever repository the image to deploy
+    # was given in (a digest names the same content in every registry).
+    deploy_ci_image_repo: str = "ghcr.io/spgohil09/paperpilot-api"
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
@@ -229,6 +234,14 @@ class Settings(BaseSettings):
         if value and not _HEADER_NAME.fullmatch(value):
             raise ValueError(f"not a valid HTTP header name: {value!r}")
         return value
+
+    @field_validator("deploy_ci_image_repo")
+    @classmethod
+    def _image_repo(cls, value: str) -> str:
+        """A docker repository reference without tag or digest (see `deploy.verify`)."""
+        from paperpilot.deploy.verify import check_repo
+
+        return check_repo(value.strip())
 
     @model_validator(mode="after")
     def _public_search_needs_a_key(self) -> Self:

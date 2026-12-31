@@ -476,12 +476,25 @@ def test_retry_after_is_exposed_to_browsers(tmp_path: Path) -> None:
         ({"serve_answers_per_client_hour": 5}, True),
         ({"serve_search_per_client_minute": 5, "serve_client_ip_header": "X-Forwarded-For"}, False),
         ({"serve_search_global_per_minute": 5}, False),  # no per-client limit
+        # the answer limit counts keyed callers: it warns without public search too
+        ({"serve_answers_per_client_hour": 5, "serve_public_search": False}, True),
+        # search limits count only unkeyed callers: none without public search and with a key
+        ({"serve_search_per_client_minute": 5, "serve_public_search": False}, False),
+        # ... but an API without a key has only unkeyed callers
+        (
+            {
+                "serve_search_per_client_minute": 5,
+                "serve_public_search": False,
+                "serve_api_key": None,
+            },
+            True,
+        ),
     ],
 )
 def test_warns_when_every_public_client_would_share_one_limit(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, overrides: dict[str, Any], warned: bool
 ) -> None:
-    settings = settings_of(tmp_path, serve_public_search=True, **overrides)
+    settings = settings_of(tmp_path, **({"serve_public_search": True} | overrides))
     with caplog.at_level(logging.WARNING, logger="paperpilot.serving.app"):
         create_app(settings, make_service(settings))
     assert ("serve_client_ip_header" in caplog.text) is warned
