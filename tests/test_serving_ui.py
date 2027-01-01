@@ -115,3 +115,77 @@ def test_papers_request_sends_the_key() -> None:
     source = (UI_DIR / "app.js").read_text()
     call = source[source.index("fetch(`v1/papers") :][:200]
     assert "headers: headers(" in call  # X-API-Key from memory, when set
+
+
+# ---------- restyle (theme toggle, panels revealed on the first question) ----------
+
+
+def test_theme_toggle_button_has_a_label() -> None:
+    html = (UI_DIR / "index.html").read_text()
+    button = re.search(r'<button[^>]*id="theme-toggle"[^>]*>.*?</button>', html, re.DOTALL)
+    assert button is not None
+    assert re.search(r'aria-label="[^"]+"', button.group(0))
+    assert 'class="theme-label"' in button.group(0)
+
+
+def test_theme_is_kept_in_memory_only() -> None:
+    source = (UI_DIR / "app.js").read_text()
+    theme = source[source.index("(function theme()") :]
+    assert "prefers-color-scheme: light" in theme
+    assert "root.dataset.theme =" in theme and 'setAttribute("aria-label"' in theme
+    for store in ("localStorage", "sessionStorage", "document.cookie", "indexedDB"):
+        assert store not in theme
+
+
+def test_asking_reveals_the_result_panels() -> None:
+    source = (UI_DIR / "app.js").read_text()
+    assert re.search(
+        r'document\.body\.dataset\.asked = "1";\s*setStatus\("Retrieving passages\.\.\."', source
+    )
+    assert "body:not([data-asked])" in (UI_DIR / "style.css").read_text()
+
+
+def test_stylesheet_loads_nothing() -> None:
+    css = (UI_DIR / "style.css").read_text()
+    for token in ("url(", "@import", "http", "data:"):
+        assert token not in css, token
+
+
+def test_page_keeps_the_csp_and_has_no_inline_styles() -> None:
+    html = (UI_DIR / "index.html").read_text()
+    assert "default-src 'self'" in html
+    assert "<style" not in html and " style=" not in html
+
+
+def test_optional_inputs_have_placeholders() -> None:
+    html = (UI_DIR / "index.html").read_text()
+    for field, text in (
+        ("paper-search", "Optional filter, e.g. LoRA"),
+        ("api-key", "Enter X-API-Key"),
+    ):
+        tag = re.search(rf'<input[^>]*id="{field}"[^>]*>', html)
+        assert tag is not None and f'placeholder="{text}"' in tag.group(0)
+
+
+@pytest.mark.parametrize(("box", "role"), [("error", "alert"), ("warning", "status")])
+def test_messages_are_in_the_question_card(box: str, role: str) -> None:
+    # the Answer panel is hidden until the first question, so messages must not live there
+    html = (UI_DIR / "index.html").read_text()
+    form = html[html.index('<form id="ask-form"') : html.index("</form>")]
+    tag = re.search(rf'<div[^>]*id="{box}"[^>]*>', form)
+    assert tag is not None and f'role="{role}"' in tag.group(0)
+    assert html.count(f'id="{box}"') == 1
+
+
+def test_answer_panel_keeps_its_own_status() -> None:
+    html = (UI_DIR / "index.html").read_text()
+    answer = html[html.index('id="answer-heading"') : html.index('id="passages-heading"')]
+    assert 'id="status" class="status" role="status"' in answer
+
+
+def test_startup_and_input_problems_use_the_question_card() -> None:
+    source = (UI_DIR / "app.js").read_text()
+    assert 'showWarning("Warning: the LLM was not reachable' in source
+    assert 'showError("Type a question first.")' in source
+    load = source[source.index("async function loadModels") :][:500]
+    assert load.count("showError(") == 2

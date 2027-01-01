@@ -278,6 +278,12 @@ opened arrives as one `error` event carrying the status and the typed code. Each
 its `score`, `score_kind` (`cosine`, `bm25`, `rrf` or `reranker`), its `stage1_rank` and, after the
 answer, whether it was `cited`. The UI shows the passage cards while the LLM is still reading.
 
+The page has a light and a dark theme. It follows the system setting until the toggle in the top-right
+corner is used; that choice is kept in memory only, so a reload goes back to the system theme. At
+first only the question card is visible; the Answer, Passages and Models panels appear with the first
+question. Errors and the "LLM was not reachable" warning show inside the question card, because the
+Answer panel is still hidden when the page loads.
+
 How the code is organised (`src/paperpilot/serving/`):
 
 | Module | Role |

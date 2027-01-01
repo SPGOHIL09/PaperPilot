@@ -73,6 +73,12 @@
     box.hidden = false;
   }
 
+  function showWarning(text) {
+    const box = $("warning");
+    box.textContent = text;
+    box.hidden = false;
+  }
+
   function fmtMs(ms) {
     if (ms === null || ms === undefined) return "n/a";
     return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
@@ -128,7 +134,7 @@
       rerank.disabled = true;
     }
     if (info.llm.reachable === false) {
-      setStatus("Warning: the LLM was not reachable when the server started; answers may fail.");
+      showWarning("Warning: the LLM was not reachable when the server started; answers may fail.");
     }
   }
 
@@ -279,6 +285,8 @@
   function resetAnswer() {
     $("error").hidden = true;
     $("error").textContent = "";
+    $("warning").hidden = true;
+    $("warning").textContent = "";
     $("abstained").hidden = true;
     $("invalid").hidden = true;
     $("timing").textContent = "";
@@ -309,6 +317,7 @@
   async function ask(query) {
     resetAnswer();
     setBusy(true);
+    document.body.dataset.asked = "1";
     setStatus("Retrieving passages...");
     const controller = new AbortController();
     state.controller = controller;
@@ -458,4 +467,24 @@
   }
 
   init();
+
+  // ---------- theme toggle (memory only: follows the system until toggled) ----------
+  (function theme() {
+    const btn = document.getElementById("theme-toggle");
+    if (!btn) return;
+    const root = document.documentElement;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const current = () => root.dataset.theme || (mq.matches ? "light" : "dark");
+    const label = () => {
+      btn.setAttribute("aria-label", current() === "dark" ? "Switch to light theme" : "Switch to dark theme");
+      const tl = btn.querySelector(".theme-label");
+      if (tl) tl.textContent = current() === "dark" ? "Light" : "Dark";
+    };
+    btn.addEventListener("click", () => {
+      root.dataset.theme = current() === "dark" ? "light" : "dark";
+      label();
+    });
+    mq.addEventListener("change", label);
+    label();
+  })();
 })();
