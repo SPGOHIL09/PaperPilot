@@ -196,6 +196,17 @@
     }
   }
 
+  // ---------- text with formulas: parts come from PaperMath.layout or a stream ----------
+
+  function appendMath(node, parts, valid) {
+    for (const part of parts) {
+      if (part.tree) node.appendChild(PaperMath.render(part));
+      else if (valid && !part.literal) appendCited(node, part.shown, valid);
+      else if (part.shown) node.appendChild(document.createTextNode(part.shown));
+      for (const n of part.cites) node.appendChild(citationChip(n));
+    }
+  }
+
   // ---------- passages ----------
 
   function renderPassages(passages) {
@@ -215,6 +226,8 @@
       const title = url
         ? el("a", { text: p.title, attrs: { href: url, target: "_blank", rel: "noopener noreferrer" } })
         : el("span", { text: p.title });
+      const text = el("p", { cls: "text" });
+      appendMath(text, PaperMath.layout(p.text));
       const card = el(
         "li",
         { cls: "passage", attrs: { id: `passage-${p.n}`, tabindex: "-1" } },
@@ -222,7 +235,7 @@
           badges,
           el("h3", null, [title]),
           el("p", { text: `${p.section} · arXiv ${p.paper_id}`, cls: "section" }),
-          el("p", { text: p.text, cls: "text" }),
+          text,
         ]
       );
       list.appendChild(card);
@@ -253,22 +266,7 @@
     const box = $("answer");
     clear(box);
     const valid = new Set(resp.citations.map((c) => c.n));
-    const parts = resp.answer.split(/(\[\d+\])/);
-    for (const part of parts) {
-      const m = /^\[(\d+)\]$/.exec(part);
-      if (m && valid.has(Number(m[1]))) {
-        const n = Number(m[1]);
-        const chip = el("button", {
-          text: `[${n}]`,
-          cls: "chip",
-          attrs: { type: "button", "aria-label": `Show passage ${n}` },
-        });
-        chip.addEventListener("click", () => focusPassage(n));
-        box.appendChild(chip);
-      } else if (part) {
-        box.appendChild(document.createTextNode(part));
-      }
-    }
+    appendMath(box, PaperMath.layout(resp.answer, valid), valid);
     $("abstained").hidden = !resp.abstained;
     const invalid = $("invalid");
     if (resp.invalid_citations.length > 0) {
@@ -278,6 +276,24 @@
       invalid.hidden = false;
     }
     markCited(resp.citations);
+  }
+
+  function citationChip(n) {
+    const chip = el("button", {
+      text: `[${n}]`,
+      cls: "chip",
+      attrs: { type: "button", "aria-label": `Show passage ${n}` },
+    });
+    chip.addEventListener("click", () => focusPassage(n));
+    return chip;
+  }
+
+  function appendCited(box, text, valid) {
+    for (const part of text.split(/(\[\d+\])/)) {
+      const m = /^\[(\d+)\]$/.exec(part);
+      if (m && valid.has(Number(m[1]))) box.appendChild(citationChip(Number(m[1])));
+      else if (part) box.appendChild(document.createTextNode(part));
+    }
   }
 
   // ---------- asking ----------
@@ -325,6 +341,17 @@
     let firstToken = null;
     let finished = false;
     const answerBox = $("answer");
+    const stream = PaperMath.createStream();
+    let tail = null; // streamed text after the last complete formula
+
+    function onToken(text) {
+      if (!tail) tail = answerBox.appendChild(document.createTextNode(""));
+      const update = stream.push(text);
+      const done = document.createDocumentFragment();
+      appendMath(done, update.parts);
+      answerBox.insertBefore(done, tail);
+      tail.data = update.tail;
+    }
 
     function onEvent(name, raw) {
       let data;
@@ -340,7 +367,7 @@
         setStatus(data.passages.length ? "Generating the answer..." : "No passages found.");
       } else if (name === "token") {
         if (firstToken === null) firstToken = performance.now() - t0;
-        answerBox.appendChild(document.createTextNode(data.text));
+        onToken(data.text);
       } else if (name === "answer") {
         finished = true;
         const resp = data.response;

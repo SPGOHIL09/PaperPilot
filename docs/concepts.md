@@ -17,9 +17,10 @@ write-ups in [docs/parts/](parts/) go deeper and show the code.
 | 9 | [Generation: grounded answers with citations](#9-generation-grounded-answers-with-citations) | Part 4 ✅ |
 | 10 | [Evaluation: how you know it works](#10-evaluation-how-you-know-it-works) (eval sets, metrics, confidence intervals, LLM-as-judge, leakage, oracle ablation, tuning protocol, guardrails, bugs in the measurement code) | Part 3 ✅ (retrieval), Part 4 ✅ (answers) |
 | 11 | [Fine-tuning the retriever](#11-fine-tuning-the-retriever) (contrastive loss and temperature, hard and false negatives, GradCache, training-data leakage, query-format shortcuts, pre-registered ship rule) | Part 5 ✅ |
-| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases and pyfunc models) | Parts 0, 1, 4 ✅, 5 ✅, 6 ✅, 7 ✅, 8 (built; PR pending), 9–10 |
+| 12 | [MLOps: from notebook to production](#12-mlops-from-notebook-to-production) (incl. prompt versioning and cache keys, DVC staleness, run isolation, index manifest guard, model registry aliases and pyfunc models) | Parts 0, 1, 4 ✅, 5 ✅, 6 ✅, 7 ✅, 8 ✅; 9–10 planned |
 | 13 | [Serving: from a model to a service](#13-serving-from-a-model-to-a-service) (API contracts and OpenAPI, SSE streaming and time to first token, liveness vs readiness, bounded concurrency and 429, exact vs HNSW search as measured, training-serving skew and parity tests, startup guards, container images, Compose, config-selected models and the private bundle) | Part 7 ✅ |
-| 14 | [CI/CD and model promotion](#14-cicd-and-model-promotion) (the release manifest as source of truth, the pre-registered gate and blind rules, evidence integrity, fail closed, null results, publishing images by digest, rollback, thread tuning in the container) | Part 8 (built; PR pending) |
+| 14 | [CI/CD and model promotion](#14-cicd-and-model-promotion) (the release manifest as source of truth, the pre-registered gate and blind rules, evidence integrity, fail closed, null results, publishing images by digest, rollback, thread tuning in the container) | Part 8 ✅ |
+| 15 | [Showing results honestly](#15-showing-results-honestly) (baseline and status columns, comparison rows, what a demo proves, built versus planned) | Part 11 ✅ |
 
 ## How to use this guide
 
@@ -122,14 +123,16 @@ gold chunks instead ("oracle context") raises strict correctness from 0.445 to 0
 judge moves the level, both agree on the direction). That is the evidence behind the sentence above.
 Part 4's baseline has no reranker (dense search, k=5). The "Rerank" box in the diagram was built in
 Part 6 (section 8): reranking the dense top 50 with a fine-tuned cross-encoder raised held-out
-QASPER Recall@5 from 0.548 to 0.842, but the default stays "no reranker" until Part 8's gate.
+QASPER Recall@5 from 0.548 to 0.842, but the default stays "no reranker": Part 8's release gate
+refused it (14.5).
 
-**Where it lives in the architecture** ([README](../README.md#architecture)): everything left of
-Qdrant is the offline phase; FastAPI → Qdrant → Rerank → LLM is the online phase. *Built in Part 7
+**Where it lives in the architecture** ([README](../README.md#architecture)): the "Build the index"
+box is the offline phase; the "Answer a question" box (FastAPI → Qdrant → optional rerank → LLM) is
+the online phase. *Built in Part 7
 ✅* ([07-serving.md](parts/07-serving.md), section 13): the online phase is now an HTTP service
 (`POST /v1/ask` and a streamed `POST /v1/ask/stream`) that calls the same retriever, reranker and
-RAG code as the CLI and the evals, and returns cited passages with timings. The defaults stay "no
-reranker" until Part 8.
+RAG code as the CLI and the evals, and returns cited passages with timings. The default is still
+"no reranker" (Part 8).
 
 #### Go deeper
 - **Read:** the original [RAG paper](https://arxiv.org/abs/2005.11401) (Lewis et al., 2020).
@@ -152,8 +155,8 @@ reranker" until Part 8.
 
 *Built in Part 1 ✅. Deep dive: [01-ingest.md](parts/01-ingest.md).*
 
-The **corpus** is the set of documents the system can answer from: here, ~2,000 arXiv papers in
-cs.CL / cs.LG / cs.AI. A RAG system can't retrieve what isn't in the index, and it retrieves
+The **corpus** is the set of documents the system can answer from: here, 2,691 arXiv papers in
+cs.CL / cs.LG / cs.AI (`metrics/ingest.json`). A RAG system can't retrieve what isn't in the index, and it retrieves
 badly if the text is broken (garbled math, references mixed into the body, two columns
 interleaved). So Part 1 parses arXiv's HTML (structured, from the LaTeX source) instead of PDFs
 where possible, keeps section structure, and validates every record against a schema.
@@ -731,6 +734,9 @@ streamed answer are checked against the streamed passages (`invalid_citations`).
 
 *Dataset and retrieval metrics built in Part 3 ✅ (deep dive: [03-eval-dataset.md](parts/03-eval-dataset.md)).
 The RAG baseline and answer metrics were built in Part 4 ✅ ([04-rag-baseline.md](parts/04-rag-baseline.md)).*
+
+*Presented in Part 11 ✅* ([11-showcase.md](parts/11-showcase.md), section 15): how these numbers are
+put on the front page with their baseline, sample size and limits.
 
 Without numbers, "it seems better" means nothing. RAG is evaluated in two layers: **retrieval**
 (did the right chunk come back?) and **answers** (is what the LLM wrote correct and grounded?).
@@ -1496,8 +1502,8 @@ MLOps applies software-engineering discipline to ML: make results **reproducible
 | Serving | **FastAPI + Docker Compose** | 7 ✅ | Versioned `/v1` HTTP API (search, cited answers, SSE streaming, feedback), a static UI, and a CPU-only non-root container next to a Qdrant server under Compose, with a verified private bundle (section 13) |
 | Image publishing | **GitHub Actions + GHCR** | 8 (built; first publish at merge) | A private image pushed by digest, tested, then tagged (14.6) |
 | Deployment | **Cloud** | 9 | Runs where others can use it |
-| Observability | **Langfuse**, metrics | 10 | Traces each query: what was retrieved, what the LLM said, latency |
-| Drift + retraining | **Prefect** | 10 | Detects when new queries/papers differ from training data; retrains |
+| Observability | not chosen (Langfuse was a candidate) | 10, **planned** | Would trace each query: what was retrieved, what the LLM said, latency. Today there are only JSONL request and feedback logs (Part 7) |
+| Drift + retraining | not chosen (Prefect was a candidate) | 10, **planned** | Would detect when new queries or papers differ from the training data, and retrain |
 
 Two ideas worth being able to explain:
 
@@ -1507,8 +1513,8 @@ Two ideas worth being able to explain:
 - **Drift.** A model is trained on a snapshot of the world, and the world moves on: new topics
   appear in arXiv, users ask different kinds of questions. Monitoring compares live data with
   the training data (e.g. how far new query embeddings are from the training ones, how often the
-  system answers "I don't know") and triggers retraining when they diverge. That's the
-  "feedback" arrow in the architecture diagram.
+  system answers "I don't know") and triggers retraining when they diverge. None of this is built
+  yet: it is the dotted "planned" box in the architecture diagram (Part 10).
 
 ### 12.1 Prompt versioning and cache keys
 
@@ -1658,7 +1664,7 @@ each response says whether a `candidate` model served it (13.10).
 
 *Built in Part 5 ✅ (`register_embedder` in [pipeline.py](../src/paperpilot/training/pipeline.py)) and
 Part 6 ✅ (`register_reranker` in [pipeline.py](../src/paperpilot/reranking/pipeline.py)). Part 8
-(built, PR pending) adds `release sync-registry`, which sets the `production` alias from the release
+adds `release sync-registry`, which sets the `production` alias from the release
 manifest; see the last paragraph and [14.1](#141-the-release-manifest-as-the-source-of-truth).*
 
 An experiment tracker records runs; a **model registry** records which model *versions* exist and
@@ -1777,6 +1783,10 @@ are on `d241726`, the reranked MPS file is on `528287a`, and the Docker file say
 `app_git_commit: "unknown"` (image not rebuilt for the rerun); the hand-renamed first failing P2
 file is also `"unknown"`. Latency moved a lot between two runs on a busy laptop (3.4x for the
 container L1 p95, 6x at its c=4 p95), so single p95 values are indicative.
+
+*Shown in Part 11 ✅* ([11-showcase.md](parts/11-showcase.md)): the front page has a recorded demo of
+this service with the default models. The real run took 13.17 s to the first token and 15.87 s in
+total; playback is sped up.
 
 ### 13.1 API contracts, OpenAPI and a versioned `/v1`
 
@@ -2257,7 +2267,7 @@ was one run, so the 4 against 8 gap (8%) is not separated from machine state.
 
 ## 14. CI/CD and model promotion
 
-*Built in Part 8 (code and docs done, PR pending merge): `src/paperpilot/release/`,
+*Built in Part 8 ✅: `src/paperpilot/release/`,
 `configs/release.json`, `.github/workflows/ci.yml`, `docker/ci-e2e.sh`. Deep dive:
 [08-promotion-ci.md](parts/08-promotion-ci.md).*
 
@@ -2276,8 +2286,9 @@ and enforced before an image is published.
 | The first decision | **`r2` (base + `ft-minilm`) not promoted**: R1 passed (+0.180), R2 failed (guardrail upper bound 0.0657 against 0.05) |
 
 Honest status: the mechanism works on the one real decision it has made (it refused). The container
-checks D1 and D2 were not run, the publish path has not run on a real runner, and no promotion or
-rollback has happened for real.
+checks D1 and D2 were not run, and no promotion or rollback has happened for real. After the merge,
+the first push to `main` published an image; the package, its tags and its attestations have not
+been inspected.
 
 ### 14.1 The release manifest as the source of truth
 
@@ -2431,6 +2442,9 @@ noticed in seconds.
 
 *Hit in Part 8.*
 
+*Presented in Part 11 ✅* ([11-showcase.md](parts/11-showcase.md)): this miss is on the front page,
+with what it does and does not show.
+
 Pre-registering a gate means it can say no. Part 8's first decision was a no, and it was planned for
 (the protocol said a null result "is a successful outcome of the part"). What the data did and did not say:
 - **The primary metric moved clearly:** strict correctness 0.4469 to 0.6268, +0.180 [0.129, 0.233].
@@ -2473,7 +2487,7 @@ promote it": the data supports neither.
 
 ### 14.6 Publishing images by digest and immutable tags
 
-*Built in Part 8; not yet run on a real runner.*
+*Built in Part 8 ✅; the first push to `main` published an image, which has not been inspected.*
 
 A **tag** (`:main`, `:sha-1a2b3c4`) is a **mutable name**: someone can push a different image under it.
 A **digest** (`sha256:...`) is the hash of the image's manifest (here an index, because provenance and
@@ -2492,9 +2506,8 @@ package defaults to private; workflow permissions are `contents: read`, and only
 `packages: write`; the only credential is the built-in `GITHUB_TOKEN`; third-party actions in
 `publish` are pinned to commit SHAs, because a version tag of an action is mutable too. Enforcement
 sits inside `publish` (it `needs` `check`, `gate` and `docker`) because branch protection on a
-private repository depends on the GitHub plan, which is unconfirmed. Limits, unverified until the
-PR merges: the pushed package's privacy and linking, attestations surviving the retag, and the whole
-path on a real runner. The Part 7 note still applies in spirit: build inputs pinned by tag (the
+private repository depends on the GitHub plan, which is unconfirmed. Limits, still unverified: the
+pushed package's privacy and linking, and attestations surviving the retag. The Part 7 note still applies in spirit: build inputs pinned by tag (the
 base image) can drift under you (13.8); Part 8 did not change that: the base images are still pinned by
 tag only (`python:3.12.16-slim-bookworm` and `ghcr.io/astral-sh/uv:0.13.10` in `docker/api.Dockerfile`).
 
@@ -2602,15 +2615,47 @@ count on another machine.
   notes, what happens between `git push` and a `:main` image, and which three things the pipeline
   cannot tell you.
 
+## 15. Showing results honestly
+
+*Built in Part 11 ✅ (docs, plus math rendering in the web page). Deep dive: [11-showcase.md](parts/11-showcase.md).*
+
+A result is only useful if a reader can tell how much to trust it. Five habits, each with this
+project's numbers:
+
+- **Give a baseline and a status.** 0.842 Recall@5 means little until you know the baseline is 0.548,
+  and that the 0.842 setup is a candidate, not what runs by default.
+- **Keep the comparison that shrinks your headline.** The off-the-shelf reranker alone reaches 0.738,
+  so 64% of the reranker gain needed no training (8.7).
+- **Show the metric the user cares about next to the one you improved.** Recall@5 rose by 0.164 with
+  the fine-tuned retriever. Answer correctness rose by 0.033, and its interval includes 0 (10.7).
+- **Report the miss with its limit.** The release gate's unsupported-answer check failed at an upper
+  bound of 0.066 against 0.05. That shows neither harm nor safety (14.5).
+- **Say what a demo is.** A recording shows one run of one question. This one searched all papers, its answer follows a secondary source, and playback is sped up. The front page says so.
+
+A sixth habit applies to diagrams and tool lists: mark what is **planned**. Drift monitoring,
+tracing and retraining (Part 10) and cloud deployment (Part 9) are not built.
+
+#### Go deeper
+- **Read:** Lipton and Steinhardt, [Troubling Trends in Machine Learning Scholarship](https://arxiv.org/abs/1807.03341);
+  Mitchell et al., [Model Cards for Model Reporting](https://arxiv.org/abs/1810.03993); Pineau et al.,
+  [Improving Reproducibility in Machine Learning Research](https://arxiv.org/abs/2003.12206); the
+  [ML Code Completeness Checklist](https://github.com/paperswithcode/releasing-research-code); GitHub,
+  [About READMEs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes).
+- **Book:** *Designing Machine Learning Systems*, ch. 11 (the human side of machine learning); *AI
+  Engineering*, ch. 10 (architecture and user feedback). Chapter numbers are from memory.
+- **Try it:** rebuild the front page's results table from the committed metrics files (exercise 1 in
+  [11-showcase.md](parts/11-showcase.md#try-it)). Any number you cannot trace to a file should not be
+  on the page.
+
 ---
 
 ## The whole project in 30 seconds
 
 > "PaperPilot answers questions about AI research papers with citations. It's a RAG system: I
-> ingest ~2,000 arXiv papers, chunk them by section, and index them in Qdrant with both dense
-> embeddings and BM25 for hybrid search, followed by a cross-encoder reranker and an LLM that
-> answers only from the retrieved passages. Retrieval is the bottleneck, so I fine-tuned the
-> embedding model contrastively on synthetic and QASPER question-chunk pairs, split by paper to
-> avoid leakage, and measured the gain in Recall@5 and nDCG. Everything is reproducible with DVC
-> and MLflow, CI blocks any model that doesn't beat the current one on the eval set, and the
-> deployed service is traced and monitored for drift."
+> ingested about 2,700 arXiv papers, chunked them by section, and indexed them with dense embeddings
+> in Qdrant and a BM25 keyword index. An LLM answers only from the retrieved passages. I fine-tuned
+> an embedding model and a cross-encoder reranker on human-written QASPER questions, split by paper
+> to avoid leakage. On held-out questions the reranker lifts Recall@5 from 0.55 to 0.84, and about
+> two thirds of that comes from the off-the-shelf model. DVC and MLflow track data and experiments.
+> A release gate in CI decides what becomes the default, and it refused my first candidate. It runs
+> locally; cloud deployment and drift monitoring are planned."

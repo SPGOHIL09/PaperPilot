@@ -1,11 +1,14 @@
 """The static UI: served by the app, no unsafe DOM sinks, no external requests, and the
 SSE parser (run with node when it is installed; skipped otherwise)."""
 
+# ruff: noqa: RUF001  (math symbols in the expected formulas)
+
 import json
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,8 +16,9 @@ from fastapi.testclient import TestClient
 from paperpilot.serving.app import UI_DIR, create_app
 from serving_fakes import make_service, make_settings
 
-UI_FILES = ["index.html", "app.js", "sse.js", "style.css"]
-JS_FILES = ["app.js", "sse.js"]
+UI_FILES = ["index.html", "app.js", "math.js", "sse.js", "style.css"]
+JS_FILES = ["app.js", "math.js", "sse.js"]
+MATHML_NAMESPACE = "http://www.w3.org/1998/Math/MathML"  # an identifier, never requested
 
 
 @pytest.fixture
@@ -38,7 +42,12 @@ def test_root_serves_the_page(client: TestClient) -> None:
 
 @pytest.mark.parametrize(
     ("path", "kind"),
-    [("/app.js", "javascript"), ("/sse.js", "javascript"), ("/style.css", "text/css")],
+    [
+        ("/app.js", "javascript"),
+        ("/math.js", "javascript"),
+        ("/sse.js", "javascript"),
+        ("/style.css", "text/css"),
+    ],
 )
 def test_assets_are_served(client: TestClient, path: str, kind: str) -> None:
     resp = client.get(path)
@@ -65,7 +74,8 @@ def test_no_external_requests(name: str) -> None:
     source = (UI_DIR / name).read_text()
     # the only absolute URL allowed is the arXiv prefix the UI checks passage links against
     urls = set(re.findall(r"(?:https?:)?//[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s\"'`)]*", source))
-    assert urls <= {"https://arxiv.org/"}, urls
+    allowed = {"https://arxiv.org/"} | ({MATHML_NAMESPACE} if name == "math.js" else set())
+    assert urls <= allowed, urls
     assert "@import" not in source
 
 
@@ -189,3 +199,199 @@ def test_startup_and_input_problems_use_the_question_card() -> None:
     assert 'showError("Type a question first.")' in source
     load = source[source.index("async function loadModels") :][:500]
     assert load.count("showError(") == 2
+
+
+# ---------- formulas (math.js) ----------
+
+MATH_SCRIPT = """
+const M = require(process.argv[1]);
+const show = (n) => n.text !== undefined ? n.text : `${n.tag}(${n.children.map(show).join(" ")})`;
+const out = JSON.parse(process.argv[2]).map((text) => ({
+  settled: M.settled(text),
+  parts: M.split(text).map((p) => ({
+    text: p.text,
+    math: p.tree ? p.tree.map(show).join(" ") : null,
+    display: Boolean(p.display),
+    literal: Boolean(p.literal),
+  })),
+}));
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def split_math(text: str) -> dict[str, Any]:
+    result = subprocess.run(
+        ["node", "-e", MATH_SCRIPT, str(UI_DIR / "math.js"), json.dumps([text])],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    out: dict[str, Any] = json.loads(result.stdout)[0]
+    assert "".join(p["text"] for p in out["parts"]) == text  # nothing is ever lost
+    return out
+
+
+def formulas(text: str) -> list[str]:
+    return [p["math"] for p in split_math(text)["parts"] if p["math"] is not None]
+
+
+needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # delimited, as the LLM writes it
+        (r"the rank \( r \).", ["r"]),
+        (r"\( W_{q} \)", ["msub(W q)"]),
+        (
+            r"\( |\Theta| = 2 \times \hat{L}_{LoRA} \times d_{model} \times r \)",
+            ["| Θ | = 2 × msub(mover(L ^) LoRA) × msub(d model) × r"],
+        ),
+        (r"\[ \frac{a}{\sqrt{d_k}} \]", ["mfrac(a msqrt(msub(d k)))"]),
+        ("$$a = b$$ and $r=4$ and $x$-axis", ["a = b", "r = 4", "x"]),
+        # no delimiters, as in the paper text
+        (
+            r"|\Theta|=2\times\hat{L}_{LoRA}\times d_{model}\times r , where",
+            ["| Θ | = 2 × msub(mover(L ^) LoRA) × msub(d model) × r"],
+        ),
+        (r"with r\ll d_{model} .", ["r ≪ msub(d model)"]),
+        ("so W=W_{0}+BA, then", ["W = msub(W 0) + B A"]),
+        (r"10,000 \times smaller", ["×"]),
+        (r"\text{Adapter}^{\text{L}}", ["msup(Adapter L)"]),
+        (r"(in \mathbb{R}^{d\times k})", ["msup(ℝ mrow(d × k))"]),
+        (r"\pi_{0.5} and \lambda is a weight", ["msub(π 0.5)", "λ"]),
+        (r"the \ell_{2}-norm", ["msub(ℓ 2)"]),
+        (r"\( \operatorname{\mathsf{Att}}(x) \)", ["Att ( x )"]),
+        (r"{\rm KL} and {\bm{x}}", ["KL", "𝐱"]),
+        # prose in braces stays prose (with its spaces); only the symbol in it is rendered
+        (r"{every live branch is forced ( \leq 1 candidate)}", ["≤"]),
+        (r"{first use of \tau : no trajectory value exists yet}", ["τ"]),
+        (r"\( a\:b \)", ["a mspace() b"]),
+        # spaces that belong to LaTeX are not prose
+        (r"d_{{\rm model}}", ["msub(d model)"]),
+        (r"\frac{\partial Loss}{2}", ["mfrac(mrow(∂ Loss) 2)"]),
+    ],
+)
+def test_formulas_are_parsed(text: str, expected: list[str]) -> None:
+    assert formulas(text) == expected
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It costs $5 and $10, or US$5 = 4 EUR, not 10$.",
+        "set $HOME/$USER or $A=$B",
+        "snake_case, __init__, a_b_c and max_rounds=5",
+        "src/a_b/run_{seed}.json /data/v_{n}/x.txt https://x.y/a_{i}",
+        r"C:\temp\new path\to\file path\to",
+        'f"{a}_{b}" x_{} {"k_1": 2} `\\(x\\)` `x_{i}`',
+        r"re.compile(r'\[.*?\]') \(\d+\)",
+        r"\[Smith et al., 2024\] \[0.1, 0.2\] \(see the appendix\)",
+        r"half \( W_{q",  # still streaming
+        r"\( " + "x + " * 600 + r"x \)",  # over the length limit
+        r"\unknowncommand{x} \begin{cases} \alpha \end{cases} \( \foo{x} \)",
+        r"\(" + "{" * 200 + "x" + "}" * 200 + r"\)",
+    ],
+)
+def test_everything_else_stays_raw(text: str) -> None:
+    assert formulas(text) == []
+
+
+@needs_node
+def test_citations_in_and_around_formulas() -> None:
+    parts = split_math(r"\( x[1] \) [1] W_{q}[2] \sqrt[3]{x} \( \foo [4] \)")["parts"]
+    prose = "".join(p["text"] for p in parts if p["math"] is None and not p["literal"])
+    assert re.findall(r"\[\d+\]", prose) == ["[1]", "[2]"]
+    assert [p["text"] for p in parts if p["literal"]] == [r"\( \foo [4] \)"]
+
+
+@needs_node
+def test_streamed_formula_waits_until_it_is_closed() -> None:
+    assert split_math(r"rank \( r ")["settled"] == 0
+    assert split_math(r"rank \( r \)")["settled"] == 0  # the next token may still change it
+    assert split_math(r"rank \( r \) is")["settled"] == len(r"rank \( r \)")
+    assert split_math("$$x$")["settled"] == 0
+
+
+LAYOUT_SCRIPT = """
+const M = require(process.argv[1]);
+const { text, valid, size } = JSON.parse(process.argv[2]);
+const show = (p) => [p.tree ? p.text : p.shown, ...p.cites.map((n) => `<${n}>`)];
+const final = M.layout(text, new Set(valid)).flatMap(show).filter(Boolean);
+const stream = M.createStream();
+const streamed = [];
+let tail = "";
+for (let i = 0; i < text.length; i += size) {
+  const update = stream.push(text.slice(i, i + size));
+  streamed.push(...update.parts.flatMap(show));
+  tail = update.tail;
+}
+process.stdout.write(JSON.stringify([final, [...streamed, tail].filter(Boolean)]));
+"""
+
+
+def run_layout(text: str, valid: list[int], size: int = 4) -> tuple[list[str], list[str]]:
+    """What the final answer shows and what the stream leaves on screen (<n> is a citation chip)."""
+    request = json.dumps({"text": text, "valid": valid, "size": size})
+    result = subprocess.run(
+        ["node", "-e", LAYOUT_SCRIPT, str(UI_DIR / "math.js"), request],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=True,
+    )
+    final, streamed = json.loads(result.stdout)
+    return final, streamed
+
+
+@needs_node
+@pytest.mark.parametrize("size", [1, 3, 4, 1000])
+def test_streamed_and_final_spacing_match(size: int) -> None:
+    text = (
+        "The update is:\n\n\\[ W = W_0 + BA \\]\n\nwhere \\( r \\) is the rank."
+        "\n\n\\[ x = y \\]\n\nDone here."
+    )
+    final, streamed = run_layout(text, [], size)
+    assert final == streamed
+    assert final == [
+        "The update is:",
+        r"\[ W = W_0 + BA \]",
+        "where ",
+        r"\( r \)",
+        " is the rank.",
+        r"\[ x = y \]",
+        "Done here.",
+    ]
+
+
+@needs_node
+def test_valid_citations_inside_formulas_get_chips_after_them() -> None:
+    final, _ = run_layout(r"\( x [1] + y [9] \) and \( \foo{x} [2] \).", [1, 2])
+    assert final == [r"\( x [1] + y [9] \)", "<1>", " and ", r"\( \foo{x} [2] \)", "<2>", "."]
+    # optional arguments and sized brackets are not citations
+    for formula in (r"\( \sqrt[3]{x} \)", r"\( \foo[3]{x} \)", r"\( \big[3] \)"):
+        assert run_layout(formula, [3])[0] == [formula]
+
+
+@needs_node
+def test_text_after_a_block_with_citations_starts_on_a_new_line() -> None:
+    final, _ = run_layout("\\[ x = y [1] \\]\n\nwhere", [1])
+    assert final == [r"\[ x = y [1] \]", "<1>", "\n\nwhere"]
+
+
+def test_page_loads_math_before_the_app() -> None:
+    html = (UI_DIR / "index.html").read_text()
+    assert html.index('src="math.js"') < html.index('src="app.js"')
+
+
+def test_answers_and_passages_render_formulas() -> None:
+    source = (UI_DIR / "app.js").read_text()
+    assert "appendMath(text, PaperMath.layout(p.text))" in source
+    assert "appendMath(box, PaperMath.layout(resp.answer, valid), valid)" in source
+    assert "onToken(data.text)" in source

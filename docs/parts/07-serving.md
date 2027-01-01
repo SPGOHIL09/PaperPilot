@@ -296,7 +296,7 @@ How the code is organised (`src/paperpilot/serving/`):
 | `requestlog.py` | JSONL request and feedback logs |
 | `bundle.py`, `fetch.py` | build and verify the private bundle |
 | `parity.py`, `bench.py`, `smoke.py` | P1-P3, L1-L5 and C2, writing `metrics/serving/*.json` and MLflow runs |
-| `ui/` | `index.html`, `app.js`, `sse.js`, `style.css`: plain JS, no build step, no external requests |
+| `ui/` | `index.html`, `app.js`, `sse.js`, `math.js` (added in Part 11), `style.css`: plain JS, no build step, no external requests |
 
 ## Results
 
