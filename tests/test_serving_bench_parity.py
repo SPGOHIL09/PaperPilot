@@ -2,6 +2,7 @@
 through Starlette's test transport; tmp files only (no network, no models, no real data)."""
 
 import json
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -621,6 +622,353 @@ def test_smoke_reports_http_failures(settings: Settings) -> None:
         raise httpx.ConnectError("refused")
 
     assert not any(c.passed for c in run(settings, down).values())
+
+
+# ---------- smoke --expect-* (Part 9) ----------
+
+SHA = "d" * 64
+COMMIT = "c" * 40
+
+
+def deployed_body(settings: Settings) -> dict[str, Any]:
+    body = models_body(settings, qdrant="server")
+    body["app"]["git_commit"] = COMMIT
+    body["release"] = {"id": "r1", "file_sha256": SHA, "overrides": []}
+    body["retriever"]["points"] = 232670
+    body["retriever"]["chunks_digest"] = "chunks"
+    body["bundle_sha256"] = "b" * 64
+    body["public_search"] = True
+    return body
+
+
+ALL_EXPECTED = smoke.Expectations(
+    revision=COMMIT, release="r1", release_sha=SHA, no_overrides=True, reranker="none",
+    points=232670, chunks_digest="chunks", bundle_sha="b" * 64, public_search=True,
+)  # fmt: skip
+
+
+def test_smoke_expectations_pass(settings: Settings) -> None:
+    checks = run(settings, FakeAPI(deployed_body(settings)), no_llm=True, expect=ALL_EXPECTED)
+    expects = [n for n in checks if n.startswith("expect_")]
+    assert len(expects) == 9
+    assert all(c.passed for c in checks.values()), checks
+    assert list(checks)[:3] == ["health", "ready", "models"]  # expectations follow models
+
+
+@pytest.mark.parametrize(
+    ("field", "body_change", "reason"),
+    [
+        ("bundle_sha", lambda b: b.update(bundle_sha256="e" * 64), "expected 'bbbb"),
+        ("revision", lambda b: b["app"].update(git_commit="f" * 40), "got 'ffff"),
+        ("release", lambda b: b["release"].update(id="r2"), "expected 'r1', got 'r2'"),
+        ("no_overrides", lambda b: b["release"].update(overrides=["reranker"]), "got False"),
+        # no release at all: every release expectation fails
+        ("no_overrides", lambda b: b.update(release=None), "got None"),
+        ("reranker", lambda b: b.update(reranker={"name": "ft-minilm", "is_default": True,
+                                                  "candidates": 50, "max_length": 512}),
+         "expected 'none', got 'ft-minilm'"),
+        ("points", lambda b: b["retriever"].update(points=5), "expected 232670, got 5"),
+        ("chunks_digest", lambda b: b["retriever"].update(chunks_digest="other"),
+         "expected 'chunks', got 'other'"),
+        ("release_sha", lambda b: b["release"].update(file_sha256="e" * 64), "got 'eeee"),
+        ("public_search", lambda b: b.update(public_search=False), "got False"),
+    ],
+)  # fmt: skip
+def test_smoke_expectation_mismatch_fails_that_check(
+    settings: Settings, field: str, body_change: Callable[[dict[str, Any]], None], reason: str
+) -> None:
+    body = deployed_body(settings)
+    body_change(body)
+    checks = run(settings, FakeAPI(body), no_llm=True, expect=ALL_EXPECTED)
+    failed = {n for n, c in checks.items() if not c.passed}
+    release_gone = body["release"] is None
+    also = {"expect_release", "expect_release_sha"} if release_gone else set()
+    assert failed == {f"expect_{field}"} | also
+    assert reason in checks[f"expect_{field}"].reason
+
+
+def test_smoke_expectations_fail_without_models(settings: Settings) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(503, json={})
+        return FakeAPI(deployed_body(settings))(request)
+
+    checks = run(settings, handler, no_llm=True, expect=smoke.Expectations(release="r1"))
+    assert not checks["expect_release"].passed
+    assert "no /v1/models body" in checks["expect_release"].reason
+
+
+def test_smoke_without_expectations_adds_no_checks(settings: Settings) -> None:
+    checks = run(settings, FakeAPI(deployed_body(settings)), no_llm=True)
+    assert not any(n.startswith("expect_") for n in checks)
+
+
+def test_cli_smoke_expect_flags(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from paperpilot.serving import cli as serving_cli
+
+    seen: list[smoke.Expectations] = []
+
+    def fake_run(s: Settings, url: str, no_llm: bool, *, expect: Any) -> list[smoke.SmokeCheck]:
+        seen.append(expect)
+        return [smoke.SmokeCheck("expect_release", expect.release == "r1", "x")]
+
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(smoke, "run_smoke", fake_run)
+    args = ["smoke", "--no-llm", "--url", "http://api", "--expect-revision", COMMIT,
+            "--expect-release", "r1", "--expect-release-sha", SHA, "--expect-no-overrides",
+            "--expect-reranker", "none", "--expect-points", "232670", "--expect-chunks-digest",
+            "chunks", "--expect-bundle-sha", "b" * 64, "--expect-public-search"]  # fmt: skip
+    result = CliRunner().invoke(serving_cli.serve_app, args)
+    assert result.exit_code == 0, result.output
+    assert seen[-1] == ALL_EXPECTED
+    result = CliRunner().invoke(
+        serving_cli.serve_app, ["smoke", "--expect-release", "r2", "--expect-private-search"]
+    )
+    assert result.exit_code == 1 and "FAIL expect_release" in result.output
+    assert seen[-1] == smoke.Expectations(release="r2", public_search=False)
+
+
+# ---------- wait_ready, smoke --ready-timeout (Part 9) ----------
+
+
+class FakeClock:
+    """A clock that only moves when slept on (or advanced by a handler)."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def wait(
+    handler: Callable[[httpx.Request], httpx.Response],
+    clock: FakeClock,
+    timeout_s: float,
+    **kw: Any,
+) -> float:
+    with httpx.Client(base_url="http://api", transport=httpx.MockTransport(handler)) as client:
+        return smoke.wait_ready(client, timeout_s, clock=clock, sleep=clock.sleep, **kw)
+
+
+def test_wait_ready_retries_cold_start_failures_with_backoff() -> None:
+    steps: list[Any] = [
+        httpx.ConnectError("refused"), httpx.ReadTimeout("slow"), 429, 503, 503, 503, 200,
+    ]  # fmt: skip
+    answers = iter(steps)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ready"
+        step = next(answers)
+        if isinstance(step, Exception):
+            raise step
+        return httpx.Response(step, json={})
+
+    clock = FakeClock()
+    seconds = wait(handler, clock, 180)
+    assert clock.slept == [1.0, 1.5, 2.25, 3.375, 5.0, 5.0]
+    assert seconds == round(sum(clock.slept), 3)
+
+
+@pytest.mark.parametrize(
+    ("last", "named"),
+    [(503, "/ready status 503"), (429, "/ready status 429"), (None, "/ready ConnectError")],
+)
+def test_wait_ready_times_out_naming_the_last_status(last: int | None, named: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if last is None:
+            raise httpx.ConnectError("sk-secret")
+        return httpx.Response(last, json={"error": {"code": "x", "message": "sk-secret"}})
+
+    clock = FakeClock()
+    with pytest.raises(TimeoutError, match="not ready within 10 s") as e:
+        wait(handler, clock, 10)
+    assert named in str(e.value) and "sk-secret" not in str(e.value)
+    assert clock.now == 10  # the last pause is cut to the time left
+
+
+def test_wait_ready_caps_each_request_to_the_time_left() -> None:
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        clock.now += 100  # the platform holds the request while the instance starts
+        raise httpx.ReadTimeout("held")
+
+    clock = FakeClock()
+    with pytest.raises(TimeoutError, match="/ready ReadTimeout"):
+        wait(handler, clock, 180)
+    assert timeouts == [smoke.DEFAULT_TIMEOUT_S, 79.0]
+
+
+def test_wait_ready_waits_for_the_expected_revision(settings: Settings) -> None:
+    old, new = deployed_body(settings), deployed_body(settings)
+    old["app"]["git_commit"] = "f" * 40
+    models = iter([httpx.Response(503), httpx.Response(200, text="starting"),
+                   httpx.Response(200, json=old), httpx.Response(200, json=new)])  # fmt: skip
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"ready": True})
+        assert request.url.path == "/v1/models"
+        return next(models)
+
+    clock = FakeClock()
+    assert wait(handler, clock, 60, expect_revision=COMMIT) == 4.75
+    assert len(clock.slept) == 3
+
+    with pytest.raises(TimeoutError, match=f"revision: expected '{COMMIT}', got 'ffff"):
+        wait(FakeAPI(old), FakeClock(), 5, expect_revision=COMMIT)
+
+
+def test_time_to_ready_is_shared_and_keeps_its_fixed_interval() -> None:
+    assert bench.time_to_ready is smoke.time_to_ready
+    answers = iter([503] * 8 + [200])
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(next(answers), json={})
+
+    clock = FakeClock()
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(base_url="http://api", transport=transport, timeout=120) as client:
+        assert bench.time_to_ready(client, timeout_s=5, clock=clock, sleep=clock.sleep) == 2.0
+    assert clock.slept == [0.25] * 8
+    assert set(timeouts) == {120}  # the client's own timeout, not the time left
+
+
+def test_cli_smoke_ready_timeout(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from paperpilot.serving import cli as serving_cli
+
+    calls: list[Any] = []
+
+    def fake_wait(client: httpx.Client, timeout_s: float, *, expect_revision: Any) -> float:
+        calls.append((str(client.base_url), timeout_s, expect_revision))
+        if timeout_s < 5:
+            raise TimeoutError("the API was not ready within 1 s (last: /ready status 503)")
+        return 12.34
+
+    def fake_run(*args: Any, **kw: Any) -> list[smoke.SmokeCheck]:
+        calls.append("checks")
+        return [smoke.SmokeCheck("health", True, "200")]
+
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(smoke, "wait_ready", fake_wait)
+    monkeypatch.setattr(smoke, "run_smoke", fake_run)
+
+    def invoke(*args: str) -> Any:
+        calls.clear()
+        return CliRunner().invoke(serving_cli.serve_app, ["smoke", "--url", "http://api", *args])
+
+    result = invoke()  # default 0: no wait
+    assert result.exit_code == 0 and calls == ["checks"] and "ready after" not in result.output
+    result = invoke("--ready-timeout", "180", "--expect-revision", COMMIT)
+    assert result.exit_code == 0 and "ready after 12.3 s" in result.output
+    assert calls == [("http://api", 180.0, COMMIT), "checks"]
+    result = invoke("--ready-timeout", "1")
+    assert result.exit_code == 1 and "last: /ready status 503" in result.output
+    assert calls == [("http://api", 1.0, None)]  # no checks against an API that never came up
+
+
+# ---------- bench- request ids (Part 9) ----------
+
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+
+
+def test_bench_request_id_is_a_valid_request_id() -> None:
+    assert smoke.bench_request_id("native-mps-server", 7) == "bench-native-mps-server-7"
+    assert smoke.bench_request_id("cloud", 7, "a1b2c3") == "bench-cloud-a1b2c3-7"
+    long = smoke.bench_request_id("p" * 64, 123456, "a1b2c3")
+    assert len(long) == 64 and long.startswith("bench-p") and long.endswith("-a1b2c3-123456")
+    assert smoke.bench_request_id("a b/c", 1) == "bench-a-b-c-1"
+    assert smoke.bench_request_id("", 1) == "bench-run-1"
+    for rid in (long, smoke.bench_request_id("x", 1), smoke.bench_request_id("cloud", 868)):
+        assert REQUEST_ID.fullmatch(rid), rid
+
+
+def test_each_run_gets_its_own_nonce() -> None:
+    a, b = smoke.RequestIds("p"), smoke.RequestIds("p")
+    assert a.nonce != b.nonce and len(a.nonce) == 6
+    assert smoke.RequestIds("p", nonce="n1").nonce == "n1"
+
+
+class Recorder:
+    """Wraps a MockTransport handler and records each request's (path, X-Request-ID)."""
+
+    def __init__(self, inner: Callable[[httpx.Request], httpx.Response]) -> None:
+        self.inner = inner
+        self.ids: list[tuple[str, str | None]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.ids.append((request.url.path, request.headers.get("X-Request-ID")))
+        return self.inner(request)
+
+
+def assert_numbered(ids: Sequence[str | None], profile: str) -> None:
+    assert all(i is not None and REQUEST_ID.fullmatch(i) for i in ids), ids
+    parts = [str(i).removeprefix(f"bench-{profile}-").split("-") for i in ids]
+    assert all(len(p) == 2 for p in parts), ids  # <nonce>-<n>
+    assert len({nonce for nonce, _ in parts}) == 1  # one nonce per run
+    assert sorted(int(n) for _, n in parts) == list(range(1, len(ids) + 1))  # unique, from 1
+
+
+def test_smoke_sends_bench_request_ids(settings: Settings) -> None:
+    rec = Recorder(FakeAPI(models_body(settings), stream=stream_events()))
+    run(settings, rec)
+    assert_numbered([i for _, i in rec.ids], "smoke")
+
+
+def test_bench_sends_bench_request_ids(settings: Settings) -> None:
+    rec = Recorder(FakeAPI(models_body(settings, qdrant="server")))
+    bench.run_bench(
+        settings, "http://api", "search", n=3, concurrency=[1, 4], profile="cloud-run",
+        warmup=2, log_mlflow=False, transport=httpx.MockTransport(rec),
+    )  # fmt: skip
+    assert_numbered([i for _, i in rec.ids], "cloud-run")
+    assert sum(p == "/v1/search" for p, _ in rec.ids) == 2 + 3 * 2
+
+
+def test_parity_sends_bench_request_ids(settings: Settings) -> None:
+    write_references(settings)
+    api = FakeAPI(models_body(settings), rankings={q.query: ranking(q) for q in QUERIES})
+    rec = Recorder(api)
+    parity.run_parity(
+        settings, "http://api", "cloud-run", log_mlflow=False, transport=httpx.MockTransport(rec)
+    )
+    assert_numbered([i for _, i in rec.ids], "cloud-run")
+
+
+def test_server_classes_bench_ids_as_bench_only_with_a_valid_key(tmp_path: Path) -> None:
+    s = make_settings(tmp_path, serve_log_dir=tmp_path / "logs", serve_public_search=True)
+    app = create_app(s, service=make_service(s))
+    keyed = TestClient(app, headers={"X-API-Key": "sk-secret-serve"})
+    public = TestClient(app)
+    for client in (keyed, public):
+        smoke.install_request_ids(client, "q1", nonce="n1")
+    for client in (keyed, public):
+        r = client.post("/v1/search", json={"query": "LoRA"})
+        assert r.status_code == 200
+        assert REQUEST_ID.fullmatch(r.headers["X-Request-ID"])
+        assert r.headers["X-Request-ID"] == "bench-q1-n1-1"  # the client's id is kept
+    records = [
+        json.loads(line)
+        for f in sorted((tmp_path / "logs").glob("requests-*.jsonl"))
+        for line in f.read_text().splitlines()
+    ]
+    assert [(r["request_id"], r["auth"]) for r in records] == [
+        ("bench-q1-n1-1", "bench"),  # valid key + bench- id
+        ("bench-q1-n1-1", "public"),  # the prefix alone, without a key, is not bench
+    ]
 
 
 def test_iter_sse_skips_comments_and_joins_data() -> None:

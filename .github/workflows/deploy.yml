@@ -1,0 +1,175 @@
+name: Deploy
+
+# Part 9 (docs/parts/09-cloud-deploy.md, "The deploy pipeline"): deploy an image by digest, roll
+# back, or pause the Cloud Run service. Run by hand, from main only.
+#
+# No GitHub secrets and no cloud key: Google Cloud trusts this repository's main branch through
+# Workload Identity Federation. Repository variables (Settings > Variables), set by the owner:
+#   GCP_PROJECT_ID          the project
+#   GCP_WIF_PROVIDER        projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<id>
+#   GCP_DEPLOY_SA           the deploy service account's email
+#   GCP_IMAGE_REPO          <region>-docker.pkg.dev/<project>/<repository>/<image>
+#   GCP_DEPLOY_RECORDS_URI  gs://<the private bucket of the deploy records>
+#
+# Each action ends by publishing the marker artifact that smoke.yml reads (no secret in it).
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [deploy, rollback, pause]
+        required: true
+      digest:
+        description: "deploy: the image's sha256:<hex> (in the summary of its CI publish run)"
+        type: string
+        default: ""
+      resume:
+        description: "deploy or rollback: allowed on a paused service, and resumes it"
+        type: boolean
+        default: false
+      drill:
+        description: "deploy: smoke with a wrong expectation (Q5b); never gets traffic"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Deploys and rollbacks run one at a time; a pause never waits for them.
+  group: ${{ inputs.action == 'pause' && 'deploy-pause' || 'deploy-traffic' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # with pipefail
+
+env:
+  PAPERPILOT_DEPLOY_IMAGE_REPO: ${{ vars.GCP_IMAGE_REPO }}
+  PAPERPILOT_DEPLOY_RECORDS_URI: ${{ vars.GCP_DEPLOY_RECORDS_URI }}
+
+jobs:
+  traffic:
+    if: github.ref == 'refs/heads/main' && inputs.action != 'pause'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write  # Workload Identity Federation
+      packages: read  # the private GHCR image
+    steps:
+      - name: Check the inputs and variables
+        env:
+          ACTION: ${{ inputs.action }}
+          DIGEST: ${{ inputs.digest }}
+          RESUME: ${{ inputs.resume }}
+          DRILL: ${{ inputs.drill }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+          GCP_IMAGE_REPO: ${{ vars.GCP_IMAGE_REPO }}
+          GCP_DEPLOY_RECORDS_URI: ${{ vars.GCP_DEPLOY_RECORDS_URI }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          for name in GCP_PROJECT_ID GCP_WIF_PROVIDER GCP_DEPLOY_SA GCP_IMAGE_REPO GCP_DEPLOY_RECORDS_URI; do
+            [ -n "${!name}" ] || fail "the repository variable $name is not set"
+          done
+          if [ "$ACTION" = "deploy" ]; then
+            [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "deploy needs a digest: sha256:<64 hex digits>"
+            [ "$DRILL $RESUME" != "true true" ] || fail "a drill cannot resume the service"
+          else
+            [ -z "$DIGEST" ] || fail "rollback takes no digest: it returns to the previous revision"
+            [ "$DRILL" = "false" ] || fail "drill is for deploy only"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0  # verify-image checks ancestry; expectations come from older commits
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Log in to Google Cloud
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Log in to Artifact Registry
+        run: |
+          gcloud auth print-access-token \
+            | docker login -u oauth2accesstoken --password-stdin "https://${PAPERPILOT_DEPLOY_IMAGE_REPO%%/*}"
+      - name: Deploy or roll back
+        env:
+          ACTION: ${{ inputs.action }}
+          DIGEST: ${{ inputs.digest }}
+          RESUME: ${{ inputs.resume }}
+          DRILL: ${{ inputs.drill }}
+        run: |
+          # The visitor key, for one real answer per smoke test: only in this step's environment.
+          name=$(jq -er .secrets.serve_api_key.name configs/deploy.json)
+          version=$(jq -er .secrets.serve_api_key.version configs/deploy.json)
+          key=$(gcloud secrets versions access "$version" --secret="$name")
+          if [ -z "$key" ] || [[ "$key" == *$'\n'* ]]; then
+            echo "::error::the visitor key must be one non-empty line"
+            exit 1
+          fi
+          echo "::add-mask::${key//'%'/%25}"
+          export PAPERPILOT_SERVE_API_KEY="$key"
+          args=()
+          if [ "$RESUME" = "true" ]; then args+=(--resume); fi
+          if [ "$DRILL" = "true" ]; then args+=(--drill); fi
+          case "$ACTION" in
+            deploy) uv run paperpilot deploy rollout "$DIGEST" "${args[@]}" ;;
+            rollback) uv run paperpilot deploy rollback "${args[@]}" ;;
+            *) echo "::error::unknown action"; exit 1 ;;
+          esac
+      - name: Write the smoke marker
+        if: ${{ !inputs.drill }}
+        run: uv run paperpilot deploy marker --out "$RUNNER_TEMP/smoke-marker"
+      - name: Publish the smoke marker
+        if: ${{ !inputs.drill }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: smoke-marker
+          path: ${{ runner.temp }}/smoke-marker/*.json
+          if-no-files-found: error
+          overwrite: true  # a re-run of this run
+          retention-days: 90
+
+  pause:
+    if: github.ref == 'refs/heads/main' && inputs.action == 'pause'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write  # Workload Identity Federation
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Log in to Google Cloud
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77  # v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - name: Pause
+        run: uv run paperpilot deploy pause
+      - name: Write the smoke marker
+        run: uv run paperpilot deploy marker --out "$RUNNER_TEMP/smoke-marker"
+      - name: Publish the smoke marker
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: smoke-marker
+          path: ${{ runner.temp }}/smoke-marker/*.json
+          if-no-files-found: error
+          overwrite: true  # a re-run of this run
+          retention-days: 90

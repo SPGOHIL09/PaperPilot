@@ -1,11 +1,12 @@
 """Central configuration. Every value can be overridden with a PAPERPILOT_* env var or .env."""
 
+import re
 from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Optional fields where an empty value (`PAPERPILOT_X=` in .env or compose) means "not set".
@@ -21,7 +22,12 @@ OPTIONAL_FIELDS = (
     "serve_expected_reranker_digest",
     "release_file",
     "serve_torch_threads",
+    "deploy_image_repo",
+    "deploy_records_uri",
 )
+
+# An HTTP header name (RFC 9110 token characters).
+_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 class Settings(BaseSettings):
@@ -114,6 +120,46 @@ class Settings(BaseSettings):
     # Threads for torch in the serving process; None keeps torch's default.
     serve_torch_threads: int | None = Field(default=None, ge=1)
 
+    # Cloud deploy (Part 9).
+    # Where request and feedback log lines go: "file" (JSONL files in serve_log_dir) or "stdout"
+    # (one JSON line each; serve_log_dir is then not used, e.g. on Cloud Run).
+    serve_log_sink: Literal["file", "stdout"] = "file"
+    # True: POST /v1/search works without the API key (unkeyed callers get k capped at
+    # serve_max_k and the search limits below); a wrong key is still a 401. The answer, paper
+    # and feedback endpoints always need the key when serve_api_key is set. Requires
+    # serve_api_key (without a key every endpoint would be open, not just search).
+    serve_public_search: bool = False
+    # In-memory limits (serving/ratelimit.py, one instance); 0: no limit. Search limits apply to
+    # unkeyed callers only; a limited request gets 429 `rate_limited` with Retry-After.
+    serve_search_per_client_minute: int = Field(default=0, ge=0)
+    serve_search_per_client_day: int = Field(default=0, ge=0)
+    serve_search_global_per_minute: int = Field(default=0, ge=0)
+    serve_search_global_per_day: int = Field(default=0, ge=0)
+    # Answers (/v1/ask, /v1/ask/stream) per client per hour (keyed `bench-` requests are exempt);
+    # 0: no limit. 429 `rate_limited`.
+    serve_answers_per_client_hour: int = Field(default=0, ge=0)
+    # Answers per UTC day for the whole service, bench included; 0: no limit. 429
+    # `answer_budget_exhausted`. Resets when the instance restarts.
+    serve_answer_budget_per_day: int = Field(default=0, ge=0)
+    # Header holding the client IP for the limits (e.g. X-Forwarded-For: its last entry); "":
+    # the socket peer. Never logged. Stored stripped and lower-cased; must be a valid header name.
+    serve_client_ip_header: str = ""
+    # The image repository CI's publish job pushes to and tags `sha-<short>` in
+    # (.github/workflows/ci.yml: ghcr.io/<owner, lower-cased>/paperpilot-api). `deploy
+    # verify-image` resolves the tag in THIS repository, whatever repository the image to deploy
+    # was given in (a digest names the same content in every registry).
+    deploy_ci_image_repo: str = "ghcr.io/spgohil09/paperpilot-api"
+    # The Artifact Registry repository `deploy rollout` copies the image to and Cloud Run pulls
+    # from: <region>-docker.pkg.dev/<project>/<repository>/<image>. None: no rollout.
+    deploy_image_repo: str | None = None
+    deploy_config_file: Path = Path("configs/deploy.json")  # schema deploy-v1 (deploy/config.py)
+    deploy_records_dir: Path = Path("data/deploy/records")  # one JSON DeployRecord per deploy
+    # The private bucket (gs://<bucket>, used for nothing else) that keeps every deploy record:
+    # read before a rollout or rollback, added to after it. None: the local directory only.
+    deploy_records_uri: str | None = Field(
+        default=None, pattern=r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$"
+    )
+
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
     llm_model: str = "ollama_chat/qwen2.5:7b"
@@ -171,14 +217,51 @@ class Settings(BaseSettings):
                 return None
         return value
 
-    @field_validator("serve_log_dir", mode="before")
+    @field_validator(
+        "serve_log_dir",
+        "serve_log_sink",
+        "serve_public_search",
+        "serve_search_per_client_minute",
+        "serve_search_per_client_day",
+        "serve_search_global_per_minute",
+        "serve_search_global_per_day",
+        "serve_answers_per_client_hour",
+        "serve_answer_budget_per_day",
+        mode="before",
+    )
     @classmethod
     def _empty_is_default(cls, value: Any, info: ValidationInfo) -> Any:
-        """An empty `PAPERPILOT_SERVE_LOG_DIR=` keeps the default log folder."""
+        """An empty `PAPERPILOT_X=` (e.g. a compose pass-through) keeps the field's default."""
         if isinstance(value, str) and not value.strip():
             assert info.field_name is not None
             return cls.model_fields[info.field_name].default
         return value
+
+    @field_validator("serve_client_ip_header")
+    @classmethod
+    def _header_name(cls, value: str) -> str:
+        """Stripped and lower-cased; "" or a valid HTTP header name (a name that is not, e.g.
+        non-latin-1, would fail every request when the header is looked up)."""
+        value = value.strip().lower()
+        if value and not _HEADER_NAME.fullmatch(value):
+            raise ValueError(f"not a valid HTTP header name: {value!r}")
+        return value
+
+    @field_validator("deploy_ci_image_repo", "deploy_image_repo")
+    @classmethod
+    def _image_repo(cls, value: str | None) -> str | None:
+        """A docker repository reference without tag or digest (see `deploy.verify`)."""
+        from paperpilot.deploy.verify import check_repo
+
+        return None if value is None else check_repo(value.strip())
+
+    @model_validator(mode="after")
+    def _public_search_needs_a_key(self) -> Self:
+        """serve_public_search without serve_api_key would leave every endpoint open, not just
+        search: refuse it."""
+        if self.serve_public_search and self.serve_api_key is None:
+            raise ValueError("serve_public_search=true needs serve_api_key to be set")
+        return self
 
     @property
     def raw_dir(self) -> Path:

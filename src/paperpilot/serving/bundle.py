@@ -509,6 +509,8 @@ def run_bundle(
         "papers": len(catalog),
         "git_commit": manifest["git_commit"],
         "release": release_id,
+        # sha256 of bundle.json (the manifest), reported as /v1/models bundle_sha256
+        "bundle_sha256": sha256_file(out / BUNDLE_JSON),
     }
     if with_index:
         prefix = INDEX.as_posix() + "/"

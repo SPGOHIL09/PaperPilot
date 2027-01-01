@@ -269,7 +269,7 @@ def run_parity(
         raise ValueError(f"{split_path(settings, SPLIT)} is empty")
 
     with partial_marker(out, "parity", profile):
-        with make_client(settings, url, transport) as client:
+        with make_client(settings, url, transport, request_ids=profile) as client:
             served_info = served_models(fetch_models(client))
             chosen: Check = check or choose_check(served_info)
             check_served(chosen, served_info)

@@ -3,10 +3,11 @@
 import json
 import zlib
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
-from qdrant_client import QdrantClient
+from qdrant_client import QdrantClient, models
 from typer.testing import CliRunner
 
 from paperpilot.config import Settings
@@ -211,6 +212,211 @@ def test_cli_push_index_missing_retriever_index(cli_env: QdrantClient) -> None:
         serving_cli.serve_app, ["push-index", "--retriever", "Bad Name", "--to", "http://q:6333"]
     )
     assert bad.exit_code == 2
+
+
+# --- wait for the index -----------------------------------------------------------------
+
+
+class StatusClient:
+    """A fake server whose `get_collection` reports the given statuses in turn (the last one
+    repeats); an Exception in the list is raised instead. Records `update_collection` calls."""
+
+    def __init__(self, statuses: list[object], optimizer: object = "ok") -> None:
+        self.statuses = statuses
+        self.optimizer = optimizer
+        self.calls = 0
+        self.updates: list[tuple[str, object]] = []
+
+    def get_collection(self, name: str) -> object:
+        from types import SimpleNamespace
+
+        status = self.statuses[min(self.calls, len(self.statuses) - 1)]
+        self.calls += 1
+        if isinstance(status, Exception):
+            raise status
+        return SimpleNamespace(
+            status=models.CollectionStatus(status),
+            optimizer_status=self.optimizer,
+            points_count=10,
+            indexed_vectors_count=8 if status == "green" else 0,
+        )
+
+    def update_collection(self, name: str, optimizers_config: object = None) -> bool:
+        self.updates.append((name, optimizers_config))
+        return True
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def wait(client: StatusClient, timeout_s: float = 100, interval_s: float = 5) -> dict[str, Any]:
+    clock = FakeClock()
+    return qdrant.wait_indexed(
+        client,  # type: ignore[arg-type]
+        "papers", timeout_s=timeout_s, interval_s=interval_s, clock=clock, sleep=clock.sleep,
+    )  # fmt: skip
+
+
+def test_wait_indexed_polls_until_green() -> None:
+    client = StatusClient(["yellow", "yellow", "green"])
+    assert wait(client) == {
+        "status": "green", "optimizer_status": "ok", "optimizer_error": None, "points": 10,
+        "indexed_vectors": 8, "waited_s": 10.0, "polls": 3, "transient_errors": 0,
+        "nudged": False,
+    }  # fmt: skip
+    assert client.updates == []
+
+
+def test_wait_indexed_times_out_and_reports_the_state() -> None:
+    client = StatusClient(["yellow"])
+    with pytest.raises(qdrant.IndexWaitTimeout, match=r"not indexed after 30\.0 s.*'yellow'"):
+        wait(client, timeout_s=30, interval_s=10)
+    assert client.calls == 4  # t = 0, 10, 20, 30
+
+
+def test_wait_indexed_nudges_a_grey_collection_once() -> None:
+    client = StatusClient(["grey", "grey", "yellow", "green"])
+    state = wait(client)
+    assert state["nudged"] and state["status"] == "green"
+    assert len(client.updates) == 1
+    name, config = client.updates[0]
+    assert name == "papers" and isinstance(config, models.OptimizersConfigDiff)
+
+
+def test_wait_indexed_retries_transient_errors() -> None:
+    import httpx
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    client = StatusClient(
+        [httpx.ConnectError("refused"), ResponseHandlingException(Exception("x")), "green"]
+    )
+    state = wait(client)
+    assert state["transient_errors"] == 2 and state["polls"] == 3
+
+    down = StatusClient([httpx.ReadTimeout("slow")])
+    with pytest.raises(qdrant.IndexWaitTimeout, match="2 transient errors, last: ReadTimeout"):
+        wait(down, timeout_s=5)
+
+
+def test_wait_indexed_reports_the_optimizer_error_and_fails_on_red() -> None:
+    broken = models.OptimizersStatusOneOf1(error="disk full")
+    with pytest.raises(qdrant.IndexWaitTimeout, match="'optimizer_error': 'disk full'"):
+        wait(StatusClient(["green"], optimizer=broken), timeout_s=1, interval_s=1)
+    with pytest.raises(qdrant.PushError, match="red"):
+        wait(StatusClient(["red"]))
+
+
+def test_wait_indexed_on_a_real_client() -> None:
+    client = QdrantClient(location=":memory:")
+    make_source(client)
+    state = qdrant.wait_indexed(client, "papers", timeout_s=1)
+    assert state["status"] == "green" and state["points"] == len(make_chunks())
+    assert state["optimizer_status"] == "ok"
+
+
+def fake_state(**kw: Any) -> dict[str, Any]:
+    return {"status": "green", "points": 4, "indexed_vectors": 4, "waited_s": 1.5,
+            "transient_errors": 0, "nudged": False} | kw  # fmt: skip
+
+
+def test_cli_push_index_wait_indexed(
+    cli_env: QdrantClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen: list[tuple[str, float]] = []
+    closed: list[str] = []
+    real_open = serving_cli_open_qdrant()
+
+    def tracking_open(location: str) -> QdrantClient:
+        client = real_open(location)
+        real_close = client.close
+
+        def close(**kwargs: Any) -> None:
+            closed.append(location)
+            real_close(**kwargs)
+
+        client.close = close  # type: ignore[method-assign]
+        return client
+
+    def fake_wait(client: object, collection: str, timeout_s: float) -> dict[str, Any]:
+        assert closed, "the embedded source must be closed before waiting"
+        seen.append((collection, timeout_s))
+        return fake_state(nudged=True)
+
+    monkeypatch.setattr("paperpilot.indexing.store.open_qdrant", tracking_open)
+    monkeypatch.setattr(qdrant, "wait_indexed", fake_wait)
+    args = ["push-index", "--to", "http://q:6333", "--wait-indexed", "--wait-timeout", "60"]
+    result = CliRunner().invoke(serving_cli.serve_app, args)
+    assert result.exit_code == 0, result.output
+    assert seen == [("papers", 60.0)]
+    assert "Indexed: status green, 4 of 4 vectors" in result.output
+    assert "optimizers triggered" in result.output
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise qdrant.IndexWaitTimeout("not indexed after 60 s")
+
+    monkeypatch.setattr(qdrant, "wait_indexed", timeout)
+    result = CliRunner().invoke(serving_cli.serve_app, [*args, "--force"])
+    assert result.exit_code == 1
+    assert "Pushed" in result.output
+    assert "pushed, but not indexed: not indexed after 60 s" in result.output
+    assert "--wait-only" in result.output
+
+
+def serving_cli_open_qdrant() -> Any:
+    from paperpilot.indexing import store
+
+    return store.open_qdrant
+
+
+def test_cli_push_index_wait_only_skips_the_push(
+    cli_env: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_push(*args: object, **kwargs: object) -> None:
+        raise AssertionError("pushed with --wait-only")
+
+    def no_source(*args: object, **kwargs: object) -> None:
+        raise AssertionError("opened the embedded source with --wait-only")
+
+    monkeypatch.setattr(qdrant, "push_collection", no_push)
+    monkeypatch.setattr("paperpilot.indexing.store.open_qdrant", no_source)
+    monkeypatch.setattr(qdrant, "wait_indexed", lambda c, name, timeout_s: fake_state())
+    result = CliRunner().invoke(
+        serving_cli.serve_app, ["push-index", "--to", "http://q:6333", "--wait-only"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Pushed" not in result.output and "Indexed: status green" in result.output
+
+    def timeout(*args: object, **kwargs: object) -> None:
+        raise qdrant.IndexWaitTimeout("not indexed after 1 s")
+
+    monkeypatch.setattr(qdrant, "wait_indexed", timeout)
+    result = CliRunner().invoke(
+        serving_cli.serve_app, ["push-index", "--to", "http://q:6333", "--wait-only"]
+    )
+    assert result.exit_code == 1
+    assert "not indexed: not indexed after 1 s" in result.output
+    assert "pushed, but" not in result.output
+
+
+def test_cli_push_index_does_not_wait_by_default(
+    cli_env: QdrantClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("waited without --wait-indexed")
+
+    monkeypatch.setattr(qdrant, "wait_indexed", never)
+    result = CliRunner().invoke(serving_cli.serve_app, ["push-index", "--to", "http://q:6333"])
+    assert result.exit_code == 0, result.output
 
 
 # --- clean CLI errors ---------------------------------------------------------------------

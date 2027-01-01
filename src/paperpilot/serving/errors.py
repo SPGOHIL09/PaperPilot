@@ -40,8 +40,39 @@ class LLMRateLimited(_FixedError):
     STATUS, CODE, DEFAULT = 429, "llm_rate_limited", "the LLM provider is rate limiting us"
 
 
+class LLMBudgetExhausted(_FixedError):
+    STATUS, CODE, DEFAULT = (
+        503,
+        "llm_budget_exhausted",
+        "answers are paused: the LLM provider's budget or quota is used up",
+    )
+
+
 class Busy(_FixedError):
     STATUS, CODE, DEFAULT = 429, "busy", "too many answers in progress; retry shortly"
+
+
+class _RetryLater(_FixedError):
+    """A limit was reached; the response carries `Retry-After: retry_after` (whole seconds)."""
+
+    def __init__(self, retry_after: int, message: str | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = max(1, int(retry_after))
+
+
+class RateLimited(_RetryLater):
+    """A per-client or global request limit (`serving.ratelimit`); not `busy` (no free
+    generation slot) and not `llm_rate_limited` (the provider's limit)."""
+
+    STATUS, CODE, DEFAULT = 429, "rate_limited", "too many requests; retry after Retry-After"
+
+
+class AnswerBudgetExhausted(_RetryLater):
+    STATUS, CODE, DEFAULT = (
+        429,
+        "answer_budget_exhausted",
+        "the daily answer budget is used up; retry after Retry-After (UTC midnight)",
+    )
 
 
 class ContextTooLong(_FixedError):

@@ -8,6 +8,7 @@ playground
 build
 .env
 .env.*
+gha-creds-*.json
 .dvc/config.local
 notebooks
 tests

@@ -48,7 +48,7 @@ from paperpilot.evaluation.pipeline import (
 )
 from paperpilot.release.schema import atomic_write_text
 from paperpilot.reranking.evaluate import latency_stats
-from paperpilot.serving.smoke import error_code, iter_sse, make_client
+from paperpilot.serving.smoke import error_code, iter_sse, make_client, time_to_ready
 
 log = logging.getLogger(__name__)
 
@@ -224,27 +224,6 @@ class Sample:
     first_token_s: float | None = None
     code: str | None = None
     cached: bool = False
-
-
-def time_to_ready(
-    client: httpx.Client,
-    timeout_s: float = 600.0,
-    interval_s: float = 0.25,
-    clock: Callable[[], float] = time.perf_counter,
-    sleep: Callable[[float], None] = time.sleep,
-) -> float:
-    """Seconds until `GET /ready` answers 200 (connection errors and 503 are retried);
-    TimeoutError after `timeout_s`. Start it right after starting the service (L4)."""
-    start = clock()
-    while True:
-        try:
-            if client.get("/ready").status_code == 200:
-                return round(clock() - start, 3)
-        except httpx.HTTPError:
-            pass
-        if clock() - start >= timeout_s:
-            raise TimeoutError(f"/ready did not answer 200 within {timeout_s} s")
-        sleep(interval_s)
 
 
 def _request(
@@ -562,9 +541,11 @@ def measure(
     ready_timeout_s: float | None = None,
     transport: httpx.BaseTransport | None = None,
     clock: Callable[[], float] = time.perf_counter,
+    profile: str = "run",
 ) -> tuple[dict[str, Any], float | None]:
     """One measurement of `endpoint` (warm-up, then every concurrency level): (the run entry
-    of the bench JSON, the time to ready if polled). Nothing is written."""
+    of the bench JSON, the time to ready if polled). Nothing is written. Requests carry the
+    ids `bench-<profile>-<nonce>-<n>`."""
     if endpoint not in ENDPOINTS:
         raise ValueError(f"unknown endpoint {endpoint!r}; one of {', '.join(ENDPOINTS)}")
     levels_in = sorted(set(concurrency))
@@ -575,7 +556,7 @@ def measure(
     def body(query: str) -> dict[str, Any]:
         return {"query": query} | ({"mode": mode} if mode else {})
 
-    with make_client(settings, url, transport) as client:
+    with make_client(settings, url, transport, request_ids=profile) as client:
         ready_s = time_to_ready(client, ready_timeout_s) if ready_timeout_s is not None else None
         served = served_models(fetch_models(client))
         load_start = load_average()
@@ -694,7 +675,7 @@ def run_bench(
     with partial_marker(out, "bench", profile):
         run, ready_s = measure(
             settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup, offset=offset,
-            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock,
+            ready_timeout_s=ready_timeout_s, transport=transport, clock=clock, profile=profile,
         )  # fmt: skip
         if out is None:
             previous = read_previous(metrics_path(settings, "bench", profile))

@@ -99,7 +99,7 @@ def run_bench_repeat(
             run, ready_s = measure(
                 settings, url, endpoint, n, concurrency, mode=mode, warmup=warmup,
                 offset=offset, ready_timeout_s=ready_timeout_s if not runs else None,
-                transport=transport, clock=clock,
+                transport=transport, clock=clock, profile=profile,
             )  # fmt: skip
             runs.append(bench_stats(profile, commit, run, ready_s, {}))
             if run_errors(run) == 0:

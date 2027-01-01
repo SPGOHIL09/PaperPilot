@@ -1,0 +1,42 @@
+{
+  "diagnostic": "Part 9 sizing: API and Qdrant container memory under load (docker stats, 2 s samples)",
+  "note": "Pre-protocol sizing diagnostic, not a Part 9 rule. Measured on the owner's Mac (OrbStack Linux VM, 11 CPUs, 3 GiB container limit), not on Cloud Run or Qdrant Cloud. Answers used a local Ollama qwen2.5:7b as a stand-in for the hosted LLM. docker stats shows container memory (RSS, not all page cache). The stream runs at concurrency 2 mostly hit the answer cache (same questions as concurrency 1).",
+  "image_id": "sha256:c753204f163d4ab82ce70ba3f6d0b026f835fef13374cb6913afdb0cabe53927",
+  "image_git_commit": "fa87e1de086aa8ac65d10e5556f6cf8e72319721",
+  "torch_threads": 8,
+  "points": 232670,
+  "qdrant": "server container (data in a Docker volume)",
+  "oom_killed": false,
+  "restarts": 0,
+  "runs": {
+    "r1": {
+      "description": "r1 production: base retriever, no reranker",
+      "load": "search c=1 (40), search c=4 (40), stream c=1 (16), stream c=2 (16)",
+      "samples": 65,
+      "api_mib": {
+        "min": 630,
+        "max": 947
+      },
+      "qdrant_mib": {
+        "max": 134
+      }
+    },
+    "rerank": {
+      "description": "r1 plus the ft-minilm reranker over 50 candidates (the r2 setup)",
+      "load": "search c=1 (40), search c=4 (40), stream c=1 (16), stream c=2 (16)",
+      "samples": 161,
+      "api_mib": {
+        "min": 773,
+        "max": 1309
+      },
+      "qdrant_mib": {
+        "max": 163
+      }
+    }
+  },
+  "earlier_snapshots_r1_mib": {
+    "after_ready": 644,
+    "after_60_search_c1": 704,
+    "after_60_search_c4": 741
+  }
+}

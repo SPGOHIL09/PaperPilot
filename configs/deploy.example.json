@@ -1,0 +1,35 @@
+{
+  "schema": "deploy-v1",
+  "region": "example-region1",
+  "service": "example-service",
+  "bundle_uri": "gs://example-bucket/example-bundle",
+  "bundle_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "qdrant_collection": "example-collection",
+  "points": 1,
+  "chunks_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "llm_model": "example-provider/example-model",
+  "cpu": 2,
+  "memory": "2Gi",
+  "min_instances": 0,
+  "max_instances": 1,
+  "bundle_delivery": "volume_mount",
+  "limits": {
+    "serve_search_per_client_minute": 1,
+    "serve_search_per_client_day": 1,
+    "serve_search_global_per_minute": 1,
+    "serve_search_global_per_day": 1,
+    "serve_answers_per_client_hour": 1,
+    "serve_answer_budget_per_day": 1
+  },
+  "env": {
+    "PAPERPILOT_QDRANT_LOCATION": "https://example-cluster.invalid:6333",
+    "PAPERPILOT_SERVE_PUBLIC_SEARCH": "true",
+    "PAPERPILOT_SERVE_LOG_SINK": "stdout",
+    "PAPERPILOT_SERVE_CLIENT_IP_HEADER": "x-forwarded-for"
+  },
+  "secrets": {
+    "qdrant_api_key": {"name": "example-qdrant-key", "version": "1"},
+    "llm_api_key": {"name": "example-deepinfra-key", "version": "1"},
+    "serve_api_key": {"name": "example-visitor-key", "version": "1"}
+  }
+}

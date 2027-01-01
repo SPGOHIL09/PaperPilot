@@ -143,7 +143,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "release_file": None,  # hermetic: not the repo's configs/release.json
     }
     values.update(overrides)
-    return Settings(**values)
+    return Settings(_env_file=None, **values)  # hermetic: a local .env is not read
 
 
 def make_info(

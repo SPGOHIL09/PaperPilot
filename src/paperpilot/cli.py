@@ -8,6 +8,7 @@ import typer
 
 from paperpilot import __version__
 from paperpilot.config import Settings, get_settings
+from paperpilot.deploy.cli import deploy_app
 from paperpilot.release.cli import release_app
 from paperpilot.serving.cli import serve_app
 from paperpilot.utils.device import resolve_device
@@ -1172,6 +1173,7 @@ def reranker_final(
 
 app.add_typer(serve_app, name="serve")
 app.add_typer(release_app, name="release")
+app.add_typer(deploy_app, name="deploy")
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from paperpilot.serving.app import openapi_json
 
 SNAPSHOT = Path(__file__).parent / "fixtures" / "openapi_v1.json"
@@ -76,3 +78,35 @@ def test_models_report_whether_torch_threads_were_set() -> None:
         "title": "Torch Threads Set",
         "type": "boolean",
     }
+
+
+def test_models_report_public_search() -> None:
+    props = _schema()["components"]["schemas"]["ModelsResponse"]["properties"]
+    assert props["public_search"] == {"default": False, "title": "Public Search", "type": "boolean"}
+
+
+def schema_required() -> list[str]:
+    required: list[str] = _schema()["components"]["schemas"]["ModelsResponse"].get("required", [])
+    return required
+
+
+def test_models_report_cpus_and_bundle_sha256() -> None:
+    props = _schema()["components"]["schemas"]["ModelsResponse"]["properties"]
+    assert props["cpus"]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
+    assert props["bundle_sha256"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    assert "cpus" not in schema_required() and "bundle_sha256" not in schema_required()
+
+
+def test_openapi_ignores_a_local_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's .env is not read: here it would fail validation (public search without
+    a key) if it were."""
+    (tmp_path / ".env").write_text("PAPERPILOT_SERVE_PUBLIC_SEARCH=true\n")
+    monkeypatch.chdir(tmp_path)
+    assert openapi_json() == SNAPSHOT.read_text()
+
+
+def test_limited_endpoints_document_429() -> None:
+    paths = _schema()["paths"]
+    for path in ("/v1/search", "/v1/ask", "/v1/ask/stream"):
+        (op,) = paths[path].values()
+        assert "429" in op["responses"], path

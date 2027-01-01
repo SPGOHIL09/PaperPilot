@@ -378,6 +378,7 @@ def run_fetch(
         "embedders": sorted(manifest.get("embedders") or {}),
         "rerankers": sorted(manifest.get("rerankers") or {}),
         "replaced_same_bundle": unchanged,
+        "bundle_sha256": sha256_file(dest / BUNDLE_JSON),  # /v1/models bundle_sha256
     }
     log.info("bundle verified and installed in %s (%d files)", dest, stats["files"])
     return stats

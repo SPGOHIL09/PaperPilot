@@ -87,6 +87,23 @@ def serve_push_index(
         ),
     ] = None,
     force: Annotated[bool, typer.Option(help="Replace an existing target collection.")] = False,
+    wait_indexed: Annotated[
+        bool,
+        typer.Option(
+            help="After the push, poll the server until it reports the collection indexed "
+            "(status green, optimizer ok); exit 1 on timeout."
+        ),
+    ] = False,
+    wait_only: Annotated[
+        bool,
+        typer.Option(
+            help="Push nothing: only wait for the target collection to be indexed (e.g. after "
+            "a --wait-indexed that timed out)."
+        ),
+    ] = False,
+    wait_timeout: Annotated[
+        float, typer.Option(min=1, help="Seconds --wait-indexed / --wait-only wait at most.")
+    ] = 3600.0,
 ) -> None:
     """Copy the embedded index's vectors (no re-embedding) into a Qdrant server collection."""
     from paperpilot.indexing.retrievers import resolve_retriever
@@ -122,29 +139,56 @@ def serve_push_index(
             typer.echo(str(e))
             raise typer.Exit(2) from None
         source = resolved.qdrant_location
-        if qdrant.is_server(source) or source == ":memory:" or not Path(source).is_dir():
-            typer.echo(f"the source {source!r} is not an embedded index folder; build it first")
-            raise typer.Exit(1)
-        try:
-            manifest = index_manifest(resolved)
-        except (FileNotFoundError, KeyError) as e:
-            typer.echo(f"cannot build the index manifest: {e}")
-            raise typer.Exit(1) from None
         collection = resolved.qdrant_collection
-    manifest["pushed_from"] = f"{source}#{collection}"
+        if not wait_only:
+            if qdrant.is_server(source) or source == ":memory:" or not Path(source).is_dir():
+                typer.echo(f"the source {source!r} is not an embedded index folder; build it first")
+                raise typer.Exit(1)
+            try:
+                manifest = index_manifest(resolved)
+            except (FileNotFoundError, KeyError) as e:
+                typer.echo(f"cannot build the index manifest: {e}")
+                raise typer.Exit(1) from None
 
-    try:
-        source_client = open_qdrant(source)
-    except (OSError, RuntimeError) as e:  # e.g. locked by a running API, or read-only
-        typer.echo(f"cannot open the embedded index {source}: {e}")
-        raise typer.Exit(1) from None
     target_client = qdrant.open_server(target, settings.qdrant_api_key)
+    pushed = False
     try:
-        stats = qdrant.push_collection(
-            source_client, collection, target_client, collection, manifest, force=force
+        if not wait_only:
+            manifest["pushed_from"] = f"{source}#{collection}"
+            try:
+                source_client = open_qdrant(source)
+            except (OSError, RuntimeError) as e:  # e.g. locked by a running API, or read-only
+                typer.echo(f"cannot open the embedded index {source}: {e}")
+                raise typer.Exit(1) from None
+            try:
+                stats = qdrant.push_collection(
+                    source_client, collection, target_client, collection, manifest, force=force
+                )
+            finally:
+                source_client.close()  # embedded Qdrant locks its folder until closed
+            pushed = True
+            typer.echo(
+                f"Pushed {stats['points']} points ({stats['dim']}-dim) to {target} collection "
+                f"{stats['collection']!r}; {stats['verified_sample']} sampled points verified"
+            )
+        if wait_indexed or wait_only:
+            typer.echo(f"waiting up to {wait_timeout:.0f} s for the index to build ...", err=True)
+            state = qdrant.wait_indexed(target_client, collection, timeout_s=wait_timeout)
+            typer.echo(
+                f"Indexed: status {state['status']}, {state['indexed_vectors']} of "
+                f"{state['points']} vectors in HNSW segments, after {state['waited_s']} s "
+                f"({state['transient_errors']} transient errors"
+                f"{', optimizers triggered' if state['nudged'] else ''})"
+            )
+    except qdrant.IndexWaitTimeout as e:
+        typer.echo(
+            f"{'pushed, but ' if pushed else ''}not indexed: {e}; "
+            "rerun with --wait-only to keep waiting"
         )
+        raise typer.Exit(1) from None
     except qdrant.PushError as e:
-        typer.echo(f"push refused or failed: {e}")
+        prefix = "pushed, but the index wait failed" if pushed else "push refused or failed"
+        typer.echo(f"{prefix}: {e}")
         raise typer.Exit(1) from None
     except ValueError as e:  # embedded Qdrant: the source collection does not exist
         typer.echo(f"push failed: {e}")
@@ -153,12 +197,7 @@ def serve_push_index(
         typer.echo(f"cannot reach the Qdrant server {target}: {type(e).__name__}: {e}")
         raise typer.Exit(1) from None
     finally:
-        source_client.close()  # embedded Qdrant locks its folder until closed
         target_client.close()
-    typer.echo(
-        f"Pushed {stats['points']} points ({stats['dim']}-dim) to {target} collection "
-        f"{stats['collection']!r}; {stats['verified_sample']} sampled points verified"
-    )
 
 
 def _base_url(settings: Settings, url: str | None) -> str:
@@ -444,12 +483,78 @@ def serve_assemble_sweep(
 def serve_smoke(
     no_llm: Annotated[bool, typer.Option(help="Skip the streamed answer check.")] = False,
     url: UrlOption = None,
+    expect_revision: Annotated[
+        str | None, typer.Option(help="/v1/models app.git_commit must equal this commit.")
+    ] = None,
+    expect_release: Annotated[
+        str | None, typer.Option(help="release.id must equal this (e.g. r1).")
+    ] = None,
+    expect_release_sha: Annotated[
+        str | None, typer.Option(help="release.file_sha256 must equal this.")
+    ] = None,
+    expect_no_overrides: Annotated[
+        bool, typer.Option(help="release.overrides must be empty (and a release present).")
+    ] = False,
+    expect_reranker: Annotated[
+        str | None, typer.Option(help="The reranker name ('none' for no reranker).")
+    ] = None,
+    expect_points: Annotated[
+        int | None, typer.Option(min=0, help="retriever.points must equal this.")
+    ] = None,
+    expect_chunks_digest: Annotated[
+        str | None, typer.Option(help="retriever.chunks_digest must equal this.")
+    ] = None,
+    expect_bundle_sha: Annotated[
+        str | None, typer.Option(help="bundle_sha256 (sha256 of bundle.json) must equal this.")
+    ] = None,
+    expect_public_search: Annotated[
+        bool | None,
+        typer.Option(
+            "--expect-public-search/--expect-private-search",
+            help="public_search must be true / false (default: not checked).",
+        ),
+    ] = None,
+    ready_timeout: Annotated[
+        float,
+        typer.Option(
+            min=0,
+            help="Wait up to this many seconds for /ready (and --expect-revision) before the "
+            "checks, e.g. for a cold start. 0 (default): no wait.",
+        ),
+    ] = 0,
 ) -> None:
-    """Smoke-test a running API: health, ready, models, search and a streamed answer."""
-    from paperpilot.serving.smoke import run_smoke
+    """Smoke-test a running API: health, ready, models, search and a streamed answer; with
+    --expect-* also the /v1/models fields (each a check; any mismatch exits 1)."""
+    from paperpilot.serving.smoke import (
+        SMOKE_PROFILE,
+        Expectations,
+        make_client,
+        run_smoke,
+        wait_ready,
+    )
 
+    expect = Expectations(
+        revision=expect_revision,
+        release=expect_release,
+        release_sha=expect_release_sha,
+        no_overrides=True if expect_no_overrides else None,
+        reranker=expect_reranker,
+        points=expect_points,
+        chunks_digest=expect_chunks_digest,
+        bundle_sha=expect_bundle_sha,
+        public_search=expect_public_search,
+    )
     settings = get_settings()
-    checks = run_smoke(settings, _base_url(settings, url), no_llm)
+    base_url = _base_url(settings, url)
+    if ready_timeout > 0:
+        try:
+            with make_client(settings, base_url, request_ids=SMOKE_PROFILE) as client:
+                seconds = wait_ready(client, ready_timeout, expect_revision=expect_revision)
+        except TimeoutError as e:
+            typer.echo(f"smoke failed: {e}")
+            raise typer.Exit(1) from None
+        typer.echo(f"ready after {seconds:.1f} s")
+    checks = run_smoke(settings, base_url, no_llm, expect=expect)
     for c in checks:
         typer.echo(
             f"{'PASS' if c.passed else 'FAIL'} {c.name}" + ("" if c.passed else f": {c.reason}")

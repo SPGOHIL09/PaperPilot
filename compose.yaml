@@ -72,6 +72,18 @@ services:
       # Weight digests strict startup verifies (e.g. r2 served via PAPERPILOT_RERANKER=ft-minilm).
       PAPERPILOT_SERVE_EXPECTED_EMBEDDER_DIGEST:
       PAPERPILOT_SERVE_EXPECTED_RERANKER_DIGEST:
+      # Part 9: log sink (file | stdout), public search, request limits and the client-IP header.
+      # Public search requires PAPERPILOT_SERVE_API_KEY; the client-IP header name is
+      # lower-cased (header lookup is case-insensitive).
+      PAPERPILOT_SERVE_LOG_SINK:
+      PAPERPILOT_SERVE_PUBLIC_SEARCH:
+      PAPERPILOT_SERVE_SEARCH_PER_CLIENT_MINUTE:
+      PAPERPILOT_SERVE_SEARCH_PER_CLIENT_DAY:
+      PAPERPILOT_SERVE_SEARCH_GLOBAL_PER_MINUTE:
+      PAPERPILOT_SERVE_SEARCH_GLOBAL_PER_DAY:
+      PAPERPILOT_SERVE_ANSWERS_PER_CLIENT_HOUR:
+      PAPERPILOT_SERVE_ANSWER_BUDGET_PER_DAY:
+      PAPERPILOT_SERVE_CLIENT_IP_HEADER:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

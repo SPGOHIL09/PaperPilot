@@ -372,12 +372,39 @@
           "app": {
             "$ref": "#/components/schemas/AppInfo"
           },
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bundle Sha256"
+          },
+          "cpus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpus"
+          },
           "device": {
             "title": "Device",
             "type": "string"
           },
           "llm": {
             "$ref": "#/components/schemas/LLMInfo"
+          },
+          "public_search": {
+            "default": false,
+            "title": "Public Search",
+            "type": "boolean"
           },
           "release": {
             "anyOf": [
@@ -1326,6 +1353,16 @@
             },
             "description": "Error"
           },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Error"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -1537,7 +1574,7 @@
     },
     "/v1/search": {
       "post": {
-        "description": "Retrieval (and optional reranking) only.",
+        "description": "Retrieval (and optional reranking) only. Needs `X-API-Key` when the API has a key,\nunless search is public (`/v1/models` `public_search`): then a caller without a key gets\nk capped at the service's maximum and per-client and global limits (429).",
         "operationId": "search_v1_search_post",
         "requestBody": {
           "content": {
@@ -1589,6 +1626,16 @@
               }
             },
             "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
           },
           "500": {
             "content": {

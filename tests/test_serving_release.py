@@ -81,6 +81,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(loader, "load_reranker", lambda s, local_only=False: FakeReranker())
     monkeypatch.setattr(reranker_names, "local_digest", lambda s, name: RR_DIGEST)
     monkeypatch.setattr(loader, "_import_torch", lambda: torch)
+    monkeypatch.setattr(loader, "container_cpus", lambda: 16)  # hermetic: not this machine's
     return state
 
 
@@ -239,6 +240,91 @@ def test_without_torch_threads_are_null(
     assert info.torch_threads is None and not info.torch_threads_set  # ignored without torch
 
 
+def test_threads_capped_at_the_container_cpus(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(loader, "container_cpus", lambda: 2)
+    info = load(env["settings"], serve_torch_threads=4).models()  # the setting is capped
+    assert env["torch"].calls == [2]
+    assert (info.torch_threads, info.torch_threads_set, info.cpus) == (2, True, 2)
+
+    env["torch"].calls.clear()
+    env["torch"].threads = 8
+    info = load(env["settings"]).models()  # torch's default (8) is capped too
+    assert env["torch"].calls == [2]
+    assert (info.torch_threads, info.torch_threads_set, info.cpus) == (2, False, 2)
+
+
+def test_threads_below_the_cpus_are_untouched(env: dict[str, Any]) -> None:
+    info = load(env["settings"], serve_torch_threads=4).models()
+    assert env["torch"].calls == [4] and info.cpus == 16
+    env["torch"].calls.clear()
+    assert load(env["settings"]).models().torch_threads == 4
+    assert env["torch"].calls == []  # no setting, default below the cap: nothing set
+
+
+def test_cpus_reported_without_torch(env: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loader, "_import_torch", lambda: None)
+    info = load(env["settings"]).models()
+    assert info.torch_threads is None and info.cpus == 16
+
+
+def write_bundle_manifest(settings: Settings, files: dict[str, bytes]) -> Path:
+    """A bundle.json next to the data folder listing `files` (written with their sizes)."""
+    root = settings.data_dir.parent
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    table = {rel: {"sha256": "0" * 64, "size": len(data)} for rel, data in files.items()}
+    manifest = root / bundle.BUNDLE_JSON
+    manifest.write_text(json.dumps({"schema": bundle.SCHEMA, "files": table}) + "\n")
+    return manifest
+
+
+def test_bundle_sha256_only_when_serving_from_a_bundle(env: dict[str, Any]) -> None:
+    settings = env["settings"]
+    assert load(settings).models().bundle_sha256 is None
+    manifest = write_bundle_manifest(settings, {"data/catalog/x.json": b"[]"})
+    expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    info = load(settings).models()
+    assert info.bundle_sha256 == expected and "bundle" in info.app.startup_s
+    assert loader.served_bundle_sha256(settings) == expected
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (lambda root: (root / "data/catalog/x.json").unlink(), "1 files listed in bundle.json"),
+        (lambda root: (root / "data/catalog/x.json").write_bytes(b"[1]"), "1 files differ in size"),
+        (lambda root: (root / "bundle.json").write_text("{not json"), "is unreadable"),
+    ],
+)  # fmt: skip
+def test_strict_startup_checks_the_bundle_files_exist_with_their_sizes(
+    env: dict[str, Any], damage: Any, message: str
+) -> None:
+    settings = env["settings"]
+    write_bundle_manifest(settings, {"data/catalog/x.json": b"[]", "models/a.bin": b"abc"})
+    assert load(settings).ready().ready  # intact
+    damage(settings.data_dir.parent)
+    with pytest.raises(loader.StartupError, match=f"bundle: .*{message}"):
+        load(settings)
+    lenient = load(settings, serve_strict=False)  # not strict: not checked (sha256 is fetch's job)
+    assert not any(p.startswith("bundle:") for p in lenient.problems)
+
+
+def test_check_bundle_files_refuses_paths_outside_the_bundle(env: dict[str, Any]) -> None:
+    settings = env["settings"]
+    manifest = write_bundle_manifest(settings, {})
+    manifest.write_text(json.dumps({"files": {"../outside": {"size": 0}}}))
+    assert loader.check_bundle_files(settings) == [
+        "1 files listed in bundle.json are missing: ['../outside']"
+    ]
+    assert (
+        loader.check_bundle_files(settings.model_copy(update={"data_dir": settings.data_dir / "x"}))
+        == []
+    )
+
+
 def test_import_torch_without_the_ml_extra(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loader.importlib.util, "find_spec", lambda name: None)
     assert loader._import_torch() is None
@@ -291,7 +377,7 @@ def test_ui_shows_the_release() -> None:
 def test_bundle_release_file_is_preferred_unless_set(tmp_path: Path) -> None:
     root = tmp_path / "bundle"
     (root / "data").mkdir(parents=True)
-    (root / bundle.BUNDLE_JSON).write_text("{}")
+    (root / bundle.BUNDLE_JSON).write_text('{"files": {}}')
     in_bundle = write_release(root / bundle.BUNDLE_RELEASE, release_json())
     settings = Settings(data_dir=root / "data")
     assert loader.release_path(settings) == in_bundle
@@ -308,7 +394,7 @@ def bundled(env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     configs/release.json (r2 too, the same bytes); `release_file` not set explicitly."""
     root = tmp_path / "bundle"
     (root / "data").mkdir(parents=True)
-    (root / bundle.BUNDLE_JSON).write_text("{}")
+    (root / bundle.BUNDLE_JSON).write_text('{"files": {}}')
     write_release(root / bundle.BUNDLE_RELEASE, release_json())
     work = tmp_path / "app"
     write_release(work / "configs" / "release.json", release_json())
