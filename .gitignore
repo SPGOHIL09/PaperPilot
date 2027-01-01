@@ -12,6 +12,8 @@ htmlcov/
 
 # Secrets
 .env
+# Written to the checkout by google-github-actions/auth
+gha-creds-*.json
 
 # Data & artifacts (versioned with DVC from Part 1)
 /data/*
