@@ -23,6 +23,7 @@ OPTIONAL_FIELDS = (
     "release_file",
     "serve_torch_threads",
     "deploy_image_repo",
+    "deploy_records_uri",
 )
 
 # An HTTP header name (RFC 9110 token characters).
@@ -153,6 +154,11 @@ class Settings(BaseSettings):
     deploy_image_repo: str | None = None
     deploy_config_file: Path = Path("configs/deploy.json")  # schema deploy-v1 (deploy/config.py)
     deploy_records_dir: Path = Path("data/deploy/records")  # one JSON DeployRecord per deploy
+    # The private bucket (gs://<bucket>, used for nothing else) that keeps every deploy record:
+    # read before a rollout or rollback, added to after it. None: the local directory only.
+    deploy_records_uri: str | None = Field(
+        default=None, pattern=r"^gs://[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$"
+    )
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).

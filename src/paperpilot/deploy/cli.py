@@ -10,10 +10,11 @@ import typer
 if TYPE_CHECKING:
     from paperpilot.config import Settings
     from paperpilot.deploy.record import DeployRecord
+    from paperpilot.deploy.records import RecordStore
     from paperpilot.deploy.rollout import Rollout
 
 deploy_app = typer.Typer(
-    help="Part 9: the cloud deployment (verify-image, rollout, rollback, pause, smoke).",
+    help="Part 9: the cloud deployment (verify-image, rollout, rollback, pause, marker, smoke).",
     no_args_is_help=True,
 )
 
@@ -111,12 +112,34 @@ def _rollout(settings: "Settings", ready_timeout: float) -> "Rollout":
     )
 
 
+def _store(settings: "Settings") -> "RecordStore | None":
+    """The bucket of the deploy records, if one is set."""
+    from paperpilot.deploy.records import RecordStore
+    from paperpilot.deploy.verify import run_command
+
+    if settings.deploy_records_uri is None:
+        return None
+    return RecordStore(settings.deploy_records_uri, settings.deploy_records_dir, run_command)
+
+
 def _save(settings: "Settings", record: "DeployRecord") -> None:
     """Print the record before writing it: the deploy is live, a full disk must not lose it."""
     from paperpilot.deploy.record import dumps_deploy_record, write_record
+    from paperpilot.deploy.rollout import RolloutError
+    from paperpilot.deploy.verify import CommandError
 
     typer.echo(dumps_deploy_record(record), nl=False)
-    typer.echo(f"record: {write_record(settings.deploy_records_dir, record)}")
+    path = write_record(settings.deploy_records_dir, record)
+    typer.echo(f"record: {path}")
+    if store := _store(settings):
+        try:
+            store.upload(path)
+        except CommandError as e:
+            raise RolloutError(
+                f"{record.revision} IS LIVE, but its record was not uploaded; save the JSON above "
+                f"as {store.uri}/{path.name} by hand: {e}"
+            ) from None
+        typer.echo(f"uploaded to {store.uri}")
 
 
 @deploy_app.command("rollout")
@@ -147,6 +170,8 @@ def deploy_rollout(
         if drill:
             rollout.drill(digest)
         else:
+            if store := _store(settings):  # an unreachable bucket stops the deploy here
+                store.download()
             _save(settings, rollout.deploy(digest, resume=resume))
 
 
@@ -159,8 +184,11 @@ def deploy_rollback(resume: ResumeOption = False, ready_timeout: ReadyTimeoutOpt
 
     settings = get_settings()
     with _failures("rollback"):
+        rollout = _rollout(settings, ready_timeout)
+        if store := _store(settings):
+            store.download()
         records = read_records(settings.deploy_records_dir)
-        _save(settings, _rollout(settings, ready_timeout).rollback(records, resume=resume))
+        _save(settings, rollout.rollback(records, resume=resume))
 
 
 @deploy_app.command("pause")
@@ -175,6 +203,30 @@ def deploy_pause() -> None:
     with _failures("pause"):
         config = load_deploy_config(get_settings().deploy_config_file)
         pause(CloudRun(config, run_command), typer.echo)
+
+
+@deploy_app.command("marker")
+def deploy_marker(
+    out: Annotated[Path, typer.Option(help="Directory for marker.json and record.json.")],
+) -> None:
+    """Write what the scheduled smoke needs: whether the service is paused now, and the newest
+    deploy record. Holds no secret."""
+    from paperpilot.config import get_settings
+    from paperpilot.deploy.cloudrun import CloudRun
+    from paperpilot.deploy.config import load_deploy_config
+    from paperpilot.deploy.record import read_records
+    from paperpilot.deploy.records import write_marker
+    from paperpilot.deploy.verify import run_command
+
+    settings = get_settings()
+    with _failures("marker"):
+        if store := _store(settings):
+            store.download()
+        records = read_records(settings.deploy_records_dir)
+        cloud = CloudRun(load_deploy_config(settings.deploy_config_file), run_command)
+        paused = cloud.describe().paused
+        write_marker(out, records[-1] if records else None, paused=paused)
+    typer.echo(f"marker: {out} (paused: {paused})")
 
 
 @deploy_app.command("smoke")

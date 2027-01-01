@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from deploy_fakes import (
     AR_REPO,
     ATTESTATION,
+    BUCKET,
     CHILD,
     CI_REPO,
     COMMIT,
@@ -34,7 +35,9 @@ from paperpilot.deploy.cloudrun import CloudRun, Skopeo
 from paperpilot.deploy.record import (
     DeployRecord,
     DeployRecordError,
+    dumps_deploy_record,
     frozen_expectations,
+    read_record,
     read_records,
     write_record,
 )
@@ -527,3 +530,96 @@ def test_cli_smoke_reads_only_the_record(cli: Cli, monkeypatch: pytest.MonkeyPat
     assert cli("smoke", "--record", str(path)).exit_code == 1
     missing = cli("smoke", "--record", str(path.with_name("none.json")))
     assert missing.exit_code == 1 and "cannot read" in missing.output
+
+
+# ---------- the record bucket and the smoke marker ----------
+
+
+@pytest.fixture
+def bucket(cli: Cli, monkeypatch: pytest.MonkeyPatch) -> Cli:
+    """The CLI with a bucket that holds the record of the serving revision; nothing is local."""
+    monkeypatch.setenv("PAPERPILOT_DEPLOY_RECORDS_URI", BUCKET)
+    get_settings.cache_clear()
+    old = _in_2020(record(OLD, OLD_COMMIT, None))
+    cli.cloud.bucket = {"old.json": dumps_deploy_record(old).encode()}
+    return cli
+
+
+def _in_2020(rec: DeployRecord) -> DeployRecord:
+    return rec.model_copy(update={"created_at": datetime(2020, 1, 1, tzinfo=UTC)})
+
+
+def forget_local_records(cli: Cli) -> None:
+    """The next workflow run starts on a new machine."""
+    for path in cli.records.glob("*.json"):
+        path.unlink()
+
+
+def test_bucket_carries_the_history_between_runs(bucket: Cli) -> None:
+    result = bucket("rollout", DIGEST)
+    assert result.exit_code == 0, result.output
+    assert len(bucket.cloud.bucket) == 2
+    forget_local_records(bucket)
+    back = bucket("rollback")
+    assert back.exit_code == 0, back.output
+    assert len(bucket.cloud.bucket) == 3 and bucket.cloud.serving == {OLD: 100}
+    assert "hunter2" not in json.dumps(bucket.cloud.commands)
+    assert not any(b"hunter2" in content for content in bucket.cloud.bucket.values())
+
+
+def test_first_deploy_finds_an_empty_bucket(bucket: Cli) -> None:
+    bucket.cloud.bucket = {}
+    assert bucket("rollout", DIGEST).exit_code == 0
+    assert len(bucket.cloud.bucket) == 1
+
+
+def test_unreadable_bucket_stops_before_any_change(bucket: Cli) -> None:
+    for args in (("rollout", DIGEST), ("rollback",)):
+        bucket.cloud.fail = {"storage rsync": 1}
+        assert bucket(*args).exit_code == 1
+    assert bucket.cloud.texts("gcloud run") == []
+
+
+def test_failed_upload_says_the_deploy_is_live(bucket: Cli) -> None:
+    bucket.cloud.fail = {"storage cp": 1}
+    result = bucket("rollout", DIGEST)
+    assert result.exit_code == 1
+    assert f"{NEW} IS LIVE" in result.output and '"deploy-record-v1"' in result.output
+    assert bucket.cloud.serving == {NEW: 100}
+
+
+def test_drill_does_not_touch_the_bucket(bucket: Cli) -> None:
+    assert bucket("rollout", DIGEST, "--drill").exit_code == 0
+    assert bucket.cloud.texts("gcloud storage") == []
+
+
+def test_marker_follows_pause_and_resume(bucket: Cli, tmp_path: Path) -> None:
+    def marker() -> tuple[bool, str]:
+        forget_local_records(bucket)
+        result = bucket("marker", "--out", str(tmp_path / "marker"))
+        assert result.exit_code == 0, result.output
+        data = json.loads((tmp_path / "marker" / "marker.json").read_text())
+        return data["paused"], read_record(tmp_path / "marker" / "record.json").revision
+
+    assert marker() == (False, OLD)
+    assert bucket("pause").exit_code == 0
+    assert marker() == (True, OLD)
+    assert bucket("rollout", DIGEST, "--resume").exit_code == 0
+    assert marker() == (False, NEW)
+
+
+def test_marker_without_a_record(bucket: Cli, tmp_path: Path) -> None:
+    bucket.cloud.bucket = {}
+    out = tmp_path / "marker"
+    refused = bucket("marker", "--out", str(out))
+    assert refused.exit_code == 1 and "no deploy record" in refused.output
+    assert bucket("pause").exit_code == 0
+    assert bucket("marker", "--out", str(out)).exit_code == 0
+    assert [p.name for p in out.iterdir()] == ["marker.json"]
+
+
+@pytest.mark.parametrize("uri", ["bucket", "gs://bucket/folder", "gs://", "gs://a b", "--help"])
+def test_records_uri_is_a_bucket(uri: str) -> None:
+    with pytest.raises(ValueError, match="deploy_records_uri"):
+        settings(deploy_records_uri=uri)
+    assert settings(deploy_records_uri="").deploy_records_uri is None

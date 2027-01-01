@@ -1,0 +1,74 @@
+name: Scheduled smoke
+
+# Part 9 rule Q6: smoke-test the public URL every 6 hours against the newest deploy's frozen
+# expectations. No cloud identity and no API key: what to check comes from the `smoke-marker`
+# artifact that deploy.yml publishes (the newest deploy record, and whether the service is paused).
+#
+# Two switches: the repository variable SMOKE_ENABLED (set by the owner; anything but "true" skips
+# the job), and the marker's `paused`, which the pause action and a resuming deploy set. A workflow
+# token cannot write repository variables, so those actions do not touch SMOKE_ENABLED.
+# A run skipped for a pause is green with its "Smoke" step skipped: Q6 must not count it as a pass.
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-smoke
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash  # with pipefail
+
+jobs:
+  smoke:
+    if: vars.SMOKE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # download the marker artifact of a deploy.yml run
+    steps:
+      - name: Newest smoke marker
+        id: marker
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Only from runs on this repository's main: a pull request's run cannot supply one.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=smoke-marker&per_page=100" --jq '
+            [.artifacts[] | select((.expired | not)
+              and .workflow_run.head_branch == "main"
+              and .workflow_run.head_repository_id == .workflow_run.repository_id)]
+            | max_by(.created_at) | .id // empty')
+          if [ -z "$id" ]; then
+            echo "::error::no smoke-marker artifact (they expire after 90 days): run deploy.yml"
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/marker.zip"
+          unzip -q "$RUNNER_TEMP/marker.zip" -d "$RUNNER_TEMP/marker"
+          paused=$(jq -r .paused "$RUNNER_TEMP/marker/marker.json")
+          case "$paused" in
+            true) echo "::notice::the service is paused: smoke skipped" ;;
+            false) ;;
+            *) echo "::error::cannot read the smoke marker"; exit 1 ;;
+          esac
+          echo "paused=$paused" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        if: steps.marker.outputs.paused == 'false'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        if: steps.marker.outputs.paused == 'false'
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        if: steps.marker.outputs.paused == 'false'
+        run: uv sync --locked
+      - name: Smoke
+        if: steps.marker.outputs.paused == 'false'
+        run: >-
+          uv run paperpilot deploy smoke --record "$RUNNER_TEMP/marker/record.json"
+          --no-llm --ready-timeout 180

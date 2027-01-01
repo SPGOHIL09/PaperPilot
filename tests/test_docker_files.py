@@ -106,7 +106,7 @@ def test_compose_documents_seeding_from_a_bundle() -> None:
 
 def test_dockerignore_excludes_env_variants_and_dvc_local_config() -> None:
     entries = {line.strip() for line in DOCKERIGNORE.read_text().splitlines()}
-    assert {".env.*", ".dvc/config.local"} <= entries
+    assert {".env.*", ".dvc/config.local", "gha-creds-*.json"} <= entries
 
 
 def test_dockerfile_ships_the_release_where_settings_finds_it() -> None:

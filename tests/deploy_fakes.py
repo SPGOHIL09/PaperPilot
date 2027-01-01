@@ -30,6 +30,7 @@ COMMIT = "1234567" + "a" * 33
 OLD_COMMIT = "7654321" + "b" * 33
 OLD, NEW = "example-service-00001-old", "example-service-00002-new"
 URL = "https://example-service.a.run.app"
+BUCKET = "gs://example-records"
 
 
 def release_json(production: str = "r1") -> bytes:
@@ -67,6 +68,7 @@ class FakeCloud:
         }
         self.fail: dict[str, int] = {}  # part of a command -> how many more times it fails
         self.new_revision = NEW
+        self.bucket: dict[str, bytes] = {}  # object name -> content
 
     # ---------- the commands ----------
 
@@ -80,6 +82,8 @@ class FakeCloud:
         return getattr(self, f"_{cmd[0]}")(list(cmd[1:]), text)
 
     def _gcloud(self, args: list[str], text: str) -> bytes:
+        if args[0] == "storage":
+            return self._storage(args[1:])
         flags = dict(a.split("=", 1) for a in args if a.startswith("--") and "=" in a)
         if args[1:3] == ["services", "describe"]:
             return json.dumps(self.service()).encode()
@@ -96,6 +100,18 @@ class FakeCloud:
             self.scaling = flags["--scaling"]
         else:
             raise AssertionError(text)
+        return b""
+
+    def _storage(self, args: list[str]) -> bytes:
+        paths = [a for a in args[1:] if not a.startswith("--")]
+        if args[0] == "rsync":
+            assert paths[0] == BUCKET
+            for name, content in self.bucket.items():
+                (Path(paths[1]) / name).write_bytes(content)
+        else:
+            assert args[0] == "cp" and "--no-clobber" in args
+            name = paths[1].removeprefix(f"{BUCKET}/")
+            self.bucket.setdefault(name, Path(paths[0]).read_bytes())
         return b""
 
     def _traffic(self, args: list[str], flags: dict[str, str]) -> None:
