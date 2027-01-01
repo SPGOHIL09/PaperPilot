@@ -2,14 +2,14 @@
 
 **Ask questions about AI research papers and get answers that cite the passages they came from. Two fine-tuned retrieval models measured on held-out questions, and a release gate that decides which models go live. Runs on your own machine.**
 
-<img src="docs/assets/demo.gif" width="800" alt="Demo: a question about focal loss is asked, passages are retrieved, and an answer with numbered citations streams in">
+<img src="docs/assets/demo.gif" width="800" alt="Demo: a question about BERT's token masking is asked, passages are retrieved, and an answer with numbered citations streams in">
 
 About this recording:
 
 - Run locally with the default production release: the off-the-shelf retriever, no reranker, `qwen2.5:7b` in Ollama.
-- One question over all papers, with no paper selected: "How does focal loss reduce the weight of easy examples during training?"
-- The answer follows a cited paper on Dice loss, which writes the exponent as α. The focal loss paper writes γ.
-- Playback is sped up. In the real run, soon after the server started, the first token took 13.17 s and the whole answer 15.87 s.
+- One question over all papers, with no paper selected: "How does BERT choose and replace tokens for masked language model pre-training?"
+- I picked this question because the original paper is in the index and the answer can be checked against it. It is one selected run, not a measure of answer quality.
+- Playback is sped up. In the real run, soon after the server started, the first token took 15.19 s and the whole answer 18.66 s.
 - The page typesets common LaTeX math. A formula with a command it does not know stays as raw text.
 
 ## Results
@@ -72,7 +72,7 @@ The page has a light and a dark theme:
 
 | Light | Dark |
 |---|---|
-| <img src="docs/assets/ui-light.png" width="400" alt="Light theme: an answer about focal loss with typeset math, numbered citation chips and the cited passage"> | <img src="docs/assets/ui-dark.png" width="400" alt="Dark theme: the same answer and cited passage"> |
+| <img src="docs/assets/ui-light.png" width="400" alt="Light theme: an answer about BERT's token masking with numbered citation chips and timings"> | <img src="docs/assets/ui-dark.png" width="400" alt="Dark theme: the same answer with numbered citation chips and timings"> |
 
 ## Architecture
 

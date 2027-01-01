@@ -1785,7 +1785,7 @@ file is also `"unknown"`. Latency moved a lot between two runs on a busy laptop 
 container L1 p95, 6x at its c=4 p95), so single p95 values are indicative.
 
 *Shown in Part 11 ✅* ([11-showcase.md](parts/11-showcase.md)): the front page has a recorded demo of
-this service with the default models. The real run took 13.17 s to the first token and 15.87 s in
+this service with the default models. The real run took 15.19 s to the first token and 18.66 s in
 total; playback is sped up.
 
 ### 13.1 API contracts, OpenAPI and a versioned `/v1`
@@ -2619,7 +2619,7 @@ count on another machine.
 
 *Built in Part 11 ✅ (docs, plus math rendering in the web page). Deep dive: [11-showcase.md](parts/11-showcase.md).*
 
-A result is only useful if a reader can tell how much to trust it. Five habits, each with this
+A result is only useful if a reader can tell how much to trust it. Six habits, each with this
 project's numbers:
 
 - **Give a baseline and a status.** 0.842 Recall@5 means little until you know the baseline is 0.548,
@@ -2630,9 +2630,10 @@ project's numbers:
   the fine-tuned retriever. Answer correctness rose by 0.033, and its interval includes 0 (10.7).
 - **Report the miss with its limit.** The release gate's unsupported-answer check failed at an upper
   bound of 0.066 against 0.05. That shows neither harm nor safety (14.5).
-- **Say what a demo is.** A recording shows one run of one question. This one searched all papers, its answer follows a secondary source, and playback is sped up. The front page says so.
+- **Say what a demo is.** A recording shows one run of one question. This one was picked because its answer can be checked against the original paper, and playback is sped up. The front page says so.
+- **A citation is not a check.** An answer can repeat a muddled source faithfully ([11-showcase.md](parts/11-showcase.md#known-limitation-faithful-to-a-poor-source)).
 
-A sixth habit applies to diagrams and tool lists: mark what is **planned**. Drift monitoring,
+A seventh habit applies to diagrams and tool lists: mark what is **planned**. Drift monitoring,
 tracing and retraining (Part 10) and cloud deployment (Part 9) are not built.
 
 #### Go deeper

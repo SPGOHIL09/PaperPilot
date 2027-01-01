@@ -27,11 +27,11 @@ uv run --extra ml paperpilot serve api    # http://127.0.0.1:8000
 Facts about the recording (all stated on the front page too):
 
 - Local run, default production release `r1`: the `base` retriever, no reranker, `qwen2.5:7b` in Ollama.
-- One question over all papers, no paper selected: "How does focal loss reduce the weight of easy
-  examples during training?" The answer follows a cited Dice loss paper, which writes the exponent
-  as α (the focal loss paper writes γ).
-- Playback is sped up. The real run, soon after a server start, took 13.17 s to the first token and
-  15.87 s in total.
+- One question over all papers, no paper selected: "How does BERT choose and replace tokens for masked language model pre-training?" It
+  was picked because the original paper (1810.04805) is in the index, and the answer matches it:
+  15% of tokens, then 80% `[MASK]`, 10% random, 10% unchanged.
+- Playback is sped up. The real run, soon after a server start, took 15.19 s to the first token and
+  18.66 s in total.
 
 ## Concepts
 
@@ -85,9 +85,22 @@ the limit. Details: [Part 8 analysis](08-promotion-ci.md#analysis-of-the-r2-miss
 
 A recording shows that the system ran once, on one question. It does not show how good the answers
 are. The results table does that. A demo is also easy to cherry-pick. This one is a single question
-over all papers, and its answer follows a paper that describes focal loss second-hand (the Dice loss
-paper, with α where the original writes γ). Stating this costs two lines, and a reviewer who checks
-the formula has been told in advance.
+over all papers, chosen because its answer can be checked against the original paper. Saying that it
+was chosen costs one line, and stops a reader from taking it for typical quality.
+
+### Known limitation: faithful to a poor source
+
+An earlier demo asked how focal loss down-weights easy examples. The answer gave the factor as
+(1−p)^α and cited a Dice loss paper (1911.02855). It repeated that paper correctly. But the paper's
+prose writes focal loss that way while its own table writes (1−p)^γ with a separate α weight, which
+is the usual notation: γ is the focusing exponent, α balances the classes. No chunk of the original
+focal loss paper was found in the index.
+
+**A correct citation does not mean a correct answer.** The system checks neither whether a passage is
+right nor whether it is the original source. Nothing here measures how often this happens. Options,
+none tried: add foundational papers (then re-measure retrieval), prefer the paper that introduced a
+term, or ask the model to flag second-hand descriptions. Collect several such questions first, so a
+change can be measured.
 
 ### Built versus planned
 
@@ -103,8 +116,8 @@ them back. The old tech stack listed Prefect and Langfuse, which are not depende
 |---|---|---|
 | A recorded GIF as the demo | It cannot go offline or cost money, and it plays on the repository page | A hosted live demo (cloud deployment, Part 9, is paused) |
 | Record with the production default | What you see is what runs by default | Turning on the fine-tuned reranker for a nicer recording (the release gate refused it) |
-| Ask over all papers and say which paper the answer follows | It shows the default behaviour, and the reader knows the formula's notation is second-hand | Showing it with no note; limiting the question to one paper without saying so |
-| Speed up playback and print the real timings | A 13-second wait loses a skimming reader; the timing miss is stated in numbers | Real-time playback; sped up without saying so |
+| Ask a question whose original paper is indexed, and say it was chosen | The answer can be checked against the source | A question whose only sources describe the method second-hand (see the limitation below) |
+| Speed up playback and print the real timings | A 15-second wait loses a skimming reader; the timing miss is stated in numbers | Real-time playback; sped up without saying so |
 | Four rows in the results table, with a status column | Includes the off-the-shelf comparison and shows what is live | One "best" number; the full metric grid (it is in Parts 5 and 6) |
 | Misses on the front page | They show that limits were set before results | Leaving them in the part docs only |
 | Roadmap rows of one short line | The page is for skimming; the detail is in `docs/parts/` | Paragraph-long table cells |
