@@ -105,7 +105,7 @@ def parse_image(image: str) -> tuple[str, str]:
     return check_repo(repo), digest
 
 
-def _json_object(out: bytes, what: str) -> dict[str, Any]:
+def json_object(out: bytes, what: str) -> dict[str, Any]:
     """`out` parsed as a JSON object (`null`: {}); CommandError for anything else."""
     try:
         data = json.loads(out)
@@ -146,7 +146,7 @@ class DockerImages:
         out = self.run(
             ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"]
         )
-        digest = _json_object(out, f"the manifest of {ref}").get("digest")
+        digest = json_object(out, f"the manifest of {ref}").get("digest")
         if not isinstance(digest, str):
             raise CommandError(f"no digest in the manifest of {ref}")
         return digest
@@ -159,7 +159,7 @@ class DockerImages:
     def labels(self, ref: str) -> dict[str, str]:
         self._pull(ref)
         out = self.run(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", ref])
-        labels = _json_object(out, f"the labels of {ref}")
+        labels = json_object(out, f"the labels of {ref}")
         return {str(k): str(v) for k, v in labels.items()}
 
     def read_file(self, ref: str, path: str) -> bytes:

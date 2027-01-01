@@ -22,6 +22,7 @@ OPTIONAL_FIELDS = (
     "serve_expected_reranker_digest",
     "release_file",
     "serve_torch_threads",
+    "deploy_image_repo",
 )
 
 # An HTTP header name (RFC 9110 token characters).
@@ -147,6 +148,11 @@ class Settings(BaseSettings):
     # verify-image` resolves the tag in THIS repository, whatever repository the image to deploy
     # was given in (a digest names the same content in every registry).
     deploy_ci_image_repo: str = "ghcr.io/spgohil09/paperpilot-api"
+    # The Artifact Registry repository `deploy rollout` copies the image to and Cloud Run pulls
+    # from: <region>-docker.pkg.dev/<project>/<repository>/<image>. None: no rollout.
+    deploy_image_repo: str | None = None
+    deploy_config_file: Path = Path("configs/deploy.json")  # schema deploy-v1 (deploy/config.py)
+    deploy_records_dir: Path = Path("data/deploy/records")  # one JSON DeployRecord per deploy
 
     # Generation (Part 4) - LiteLLM model string, so providers are swappable.
     # Default: local Ollama. Hosted alternative: "groq/llama-3.3-70b-versatile" (free tier).
@@ -235,13 +241,13 @@ class Settings(BaseSettings):
             raise ValueError(f"not a valid HTTP header name: {value!r}")
         return value
 
-    @field_validator("deploy_ci_image_repo")
+    @field_validator("deploy_ci_image_repo", "deploy_image_repo")
     @classmethod
-    def _image_repo(cls, value: str) -> str:
+    def _image_repo(cls, value: str | None) -> str | None:
         """A docker repository reference without tag or digest (see `deploy.verify`)."""
         from paperpilot.deploy.verify import check_repo
 
-        return check_repo(value.strip())
+        return None if value is None else check_repo(value.strip())
 
     @model_validator(mode="after")
     def _public_search_needs_a_key(self) -> Self:
