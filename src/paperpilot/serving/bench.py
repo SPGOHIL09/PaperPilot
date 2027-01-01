@@ -48,7 +48,7 @@ from paperpilot.evaluation.pipeline import (
 )
 from paperpilot.release.schema import atomic_write_text
 from paperpilot.reranking.evaluate import latency_stats
-from paperpilot.serving.smoke import error_code, iter_sse, make_client
+from paperpilot.serving.smoke import error_code, iter_sse, make_client, time_to_ready
 
 log = logging.getLogger(__name__)
 
@@ -224,27 +224,6 @@ class Sample:
     first_token_s: float | None = None
     code: str | None = None
     cached: bool = False
-
-
-def time_to_ready(
-    client: httpx.Client,
-    timeout_s: float = 600.0,
-    interval_s: float = 0.25,
-    clock: Callable[[], float] = time.perf_counter,
-    sleep: Callable[[float], None] = time.sleep,
-) -> float:
-    """Seconds until `GET /ready` answers 200 (connection errors and 503 are retried);
-    TimeoutError after `timeout_s`. Start it right after starting the service (L4)."""
-    start = clock()
-    while True:
-        try:
-            if client.get("/ready").status_code == 200:
-                return round(clock() - start, 3)
-        except httpx.HTTPError:
-            pass
-        if clock() - start >= timeout_s:
-            raise TimeoutError(f"/ready did not answer 200 within {timeout_s} s")
-        sleep(interval_s)
 
 
 def _request(

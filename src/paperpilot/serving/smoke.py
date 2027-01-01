@@ -4,7 +4,9 @@
 The stream check needs the events in the order `meta`, `passages`, `token`*, `answer` (no
 `error`), and at least one citation of the answer that resolves to a passage of the stream (same
 `n` and `chunk_id`). `Expectations` (Part 9, `serve smoke --expect-*`) adds one check per
-expected `/v1/models` field (commit, release, bundle sha256, points, ...).
+expected `/v1/models` field (commit, release, bundle sha256, points, ...). `wait_ready`
+(`serve smoke --ready-timeout`) polls `/ready` first, so a cold start is not a failure;
+`time_to_ready` is the same poll as `bench` measures it.
 
 Also home of the small HTTP helpers that `bench` and `parity` share: the client (with
 `X-API-Key` when `serve_api_key` is set, and request ids `bench-<profile>-<nonce>-<n>`) and an
@@ -16,7 +18,8 @@ import json
 import re
 import secrets
 import threading
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, fields
 from typing import Any
 
@@ -246,6 +249,89 @@ def check_expectations(models: ModelsResponse | None, expect: Expectations) -> l
             SmokeCheck(name, passed, f"{got!r}" if passed else f"expected {want!r}, got {got!r}")
         )
     return checks
+
+
+# ---------- readiness wait ----------
+
+
+def wait_ready(
+    client: httpx.Client,
+    timeout_s: float,
+    *,
+    expect_revision: str | None = None,
+    interval_s: float = 1.0,
+    backoff: float = 1.5,
+    max_interval_s: float = 5.0,
+    cap_requests: bool = True,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> float:
+    """Seconds until `GET /ready` answers 200 and, with `expect_revision`, `/v1/models` reports
+    that `app.git_commit`. Everything else (connection errors, timeouts, 429, 503, any other
+    status) is retried, with pauses growing by `backoff` up to `max_interval_s`.
+
+    TimeoutError after `timeout_s`, naming the last observed status (never a body or an
+    exception text). `cap_requests` limits each request to the time left (at least 1 s), so a
+    request held by a cold start cannot overrun the wait."""
+    start = clock()
+    left, pause = timeout_s, interval_s
+    while True:
+        request_timeout = min(DEFAULT_TIMEOUT_S, max(left, 1.0)) if cap_requests else None
+        problem = _not_ready(client, expect_revision, request_timeout)
+        elapsed = clock() - start
+        if problem is None:
+            return round(elapsed, 3)
+        if elapsed >= timeout_s:
+            raise TimeoutError(f"the API was not ready within {timeout_s:g} s (last: {problem})")
+        delay = min(pause, timeout_s - elapsed)
+        sleep(delay)
+        left = timeout_s - elapsed - delay
+        pause = min(pause * backoff, max_interval_s)
+
+
+def time_to_ready(
+    client: httpx.Client,
+    timeout_s: float = 600.0,
+    interval_s: float = 0.25,
+    clock: Callable[[], float] = time.perf_counter,
+    sleep: Callable[[float], None] = time.sleep,
+) -> float:
+    """`wait_ready` for a measurement (`serve bench --wait-ready`, L4): a fixed short interval
+    and the client's own request timeout. Start it right after starting the service."""
+    return wait_ready(
+        client,
+        timeout_s,
+        interval_s=interval_s,
+        backoff=1.0,
+        cap_requests=False,
+        clock=clock,
+        sleep=sleep,
+    )
+
+
+def _not_ready(
+    client: httpx.Client, expect_revision: str | None, request_timeout: float | None
+) -> str | None:
+    """Why the API is not ready yet (safe to print), or None if it is."""
+    timeout = httpx.USE_CLIENT_DEFAULT if request_timeout is None else request_timeout
+    path = "/ready"
+    try:
+        response = client.get(path, timeout=timeout)
+        if response.status_code != 200:
+            return f"{path} status {response.status_code}"
+        if expect_revision is None:
+            return None
+        path = "/v1/models"
+        response = client.get(path, timeout=timeout)
+        if response.status_code != 200:
+            return f"{path} status {response.status_code}"
+        models = ModelsResponse.model_validate(response.json())
+    except httpx.HTTPError as e:
+        return f"{path} {type(e).__name__}"
+    except ValueError:  # not JSON, or not a ModelsResponse (ValidationError is a ValueError)
+        return f"{path} status 200, unexpected body"
+    [check] = check_expectations(models, Expectations(revision=expect_revision))
+    return None if check.passed else f"{path} status 200, revision: {check.reason}"
 
 
 def run_smoke(

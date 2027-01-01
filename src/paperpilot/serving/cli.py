@@ -514,10 +514,24 @@ def serve_smoke(
             help="public_search must be true / false (default: not checked).",
         ),
     ] = None,
+    ready_timeout: Annotated[
+        float,
+        typer.Option(
+            min=0,
+            help="Wait up to this many seconds for /ready (and --expect-revision) before the "
+            "checks, e.g. for a cold start. 0 (default): no wait.",
+        ),
+    ] = 0,
 ) -> None:
     """Smoke-test a running API: health, ready, models, search and a streamed answer; with
     --expect-* also the /v1/models fields (each a check; any mismatch exits 1)."""
-    from paperpilot.serving.smoke import Expectations, run_smoke
+    from paperpilot.serving.smoke import (
+        SMOKE_PROFILE,
+        Expectations,
+        make_client,
+        run_smoke,
+        wait_ready,
+    )
 
     expect = Expectations(
         revision=expect_revision,
@@ -531,7 +545,16 @@ def serve_smoke(
         public_search=expect_public_search,
     )
     settings = get_settings()
-    checks = run_smoke(settings, _base_url(settings, url), no_llm, expect=expect)
+    base_url = _base_url(settings, url)
+    if ready_timeout > 0:
+        try:
+            with make_client(settings, base_url, request_ids=SMOKE_PROFILE) as client:
+                seconds = wait_ready(client, ready_timeout, expect_revision=expect_revision)
+        except TimeoutError as e:
+            typer.echo(f"smoke failed: {e}")
+            raise typer.Exit(1) from None
+        typer.echo(f"ready after {seconds:.1f} s")
+    checks = run_smoke(settings, base_url, no_llm, expect=expect)
     for c in checks:
         typer.echo(
             f"{'PASS' if c.passed else 'FAIL'} {c.name}" + ("" if c.passed else f": {c.reason}")

@@ -730,6 +730,156 @@ def test_cli_smoke_expect_flags(settings: Settings, monkeypatch: pytest.MonkeyPa
     assert seen[-1] == smoke.Expectations(release="r2", public_search=False)
 
 
+# ---------- wait_ready, smoke --ready-timeout (Part 9) ----------
+
+
+class FakeClock:
+    """A clock that only moves when slept on (or advanced by a handler)."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def wait(
+    handler: Callable[[httpx.Request], httpx.Response],
+    clock: FakeClock,
+    timeout_s: float,
+    **kw: Any,
+) -> float:
+    with httpx.Client(base_url="http://api", transport=httpx.MockTransport(handler)) as client:
+        return smoke.wait_ready(client, timeout_s, clock=clock, sleep=clock.sleep, **kw)
+
+
+def test_wait_ready_retries_cold_start_failures_with_backoff() -> None:
+    steps: list[Any] = [
+        httpx.ConnectError("refused"), httpx.ReadTimeout("slow"), 429, 503, 503, 503, 200,
+    ]  # fmt: skip
+    answers = iter(steps)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/ready"
+        step = next(answers)
+        if isinstance(step, Exception):
+            raise step
+        return httpx.Response(step, json={})
+
+    clock = FakeClock()
+    seconds = wait(handler, clock, 180)
+    assert clock.slept == [1.0, 1.5, 2.25, 3.375, 5.0, 5.0]
+    assert seconds == round(sum(clock.slept), 3)
+
+
+@pytest.mark.parametrize(
+    ("last", "named"),
+    [(503, "/ready status 503"), (429, "/ready status 429"), (None, "/ready ConnectError")],
+)
+def test_wait_ready_times_out_naming_the_last_status(last: int | None, named: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if last is None:
+            raise httpx.ConnectError("sk-secret")
+        return httpx.Response(last, json={"error": {"code": "x", "message": "sk-secret"}})
+
+    clock = FakeClock()
+    with pytest.raises(TimeoutError, match="not ready within 10 s") as e:
+        wait(handler, clock, 10)
+    assert named in str(e.value) and "sk-secret" not in str(e.value)
+    assert clock.now == 10  # the last pause is cut to the time left
+
+
+def test_wait_ready_caps_each_request_to_the_time_left() -> None:
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        clock.now += 100  # the platform holds the request while the instance starts
+        raise httpx.ReadTimeout("held")
+
+    clock = FakeClock()
+    with pytest.raises(TimeoutError, match="/ready ReadTimeout"):
+        wait(handler, clock, 180)
+    assert timeouts == [smoke.DEFAULT_TIMEOUT_S, 79.0]
+
+
+def test_wait_ready_waits_for_the_expected_revision(settings: Settings) -> None:
+    old, new = deployed_body(settings), deployed_body(settings)
+    old["app"]["git_commit"] = "f" * 40
+    models = iter([httpx.Response(503), httpx.Response(200, text="starting"),
+                   httpx.Response(200, json=old), httpx.Response(200, json=new)])  # fmt: skip
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ready":
+            return httpx.Response(200, json={"ready": True})
+        assert request.url.path == "/v1/models"
+        return next(models)
+
+    clock = FakeClock()
+    assert wait(handler, clock, 60, expect_revision=COMMIT) == 4.75
+    assert len(clock.slept) == 3
+
+    with pytest.raises(TimeoutError, match=f"revision: expected '{COMMIT}', got 'ffff"):
+        wait(FakeAPI(old), FakeClock(), 5, expect_revision=COMMIT)
+
+
+def test_time_to_ready_is_shared_and_keeps_its_fixed_interval() -> None:
+    assert bench.time_to_ready is smoke.time_to_ready
+    answers = iter([503] * 8 + [200])
+    timeouts: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(next(answers), json={})
+
+    clock = FakeClock()
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(base_url="http://api", transport=transport, timeout=120) as client:
+        assert bench.time_to_ready(client, timeout_s=5, clock=clock, sleep=clock.sleep) == 2.0
+    assert clock.slept == [0.25] * 8
+    assert set(timeouts) == {120}  # the client's own timeout, not the time left
+
+
+def test_cli_smoke_ready_timeout(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    from typer.testing import CliRunner
+
+    from paperpilot.serving import cli as serving_cli
+
+    calls: list[Any] = []
+
+    def fake_wait(client: httpx.Client, timeout_s: float, *, expect_revision: Any) -> float:
+        calls.append((str(client.base_url), timeout_s, expect_revision))
+        if timeout_s < 5:
+            raise TimeoutError("the API was not ready within 1 s (last: /ready status 503)")
+        return 12.34
+
+    def fake_run(*args: Any, **kw: Any) -> list[smoke.SmokeCheck]:
+        calls.append("checks")
+        return [smoke.SmokeCheck("health", True, "200")]
+
+    monkeypatch.setattr(serving_cli, "get_settings", lambda: settings)
+    monkeypatch.setattr(smoke, "wait_ready", fake_wait)
+    monkeypatch.setattr(smoke, "run_smoke", fake_run)
+
+    def invoke(*args: str) -> Any:
+        calls.clear()
+        return CliRunner().invoke(serving_cli.serve_app, ["smoke", "--url", "http://api", *args])
+
+    result = invoke()  # default 0: no wait
+    assert result.exit_code == 0 and calls == ["checks"] and "ready after" not in result.output
+    result = invoke("--ready-timeout", "180", "--expect-revision", COMMIT)
+    assert result.exit_code == 0 and "ready after 12.3 s" in result.output
+    assert calls == [("http://api", 180.0, COMMIT), "checks"]
+    result = invoke("--ready-timeout", "1")
+    assert result.exit_code == 1 and "last: /ready status 503" in result.output
+    assert calls == [("http://api", 1.0, None)]  # no checks against an API that never came up
+
+
 # ---------- bench- request ids (Part 9) ----------
 
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
