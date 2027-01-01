@@ -1383,6 +1383,10 @@ running the e2e script locally:
   file whose `workflow_dispatch` trigger exists on the default branch, so a manual publish from a branch
   is impossible before the merge.
 
+**Update after the merge** (this note moved here from the README in Part 11). Part 8 was merged as PRs
+#8 and #9, and the first push to `main` published an image. The package itself, its tags and its
+attestations have not been inspected yet.
+
 ## Disclosures
 
 - **A null result, accepted in advance.** The protocol's outcome rule called it a successful result
